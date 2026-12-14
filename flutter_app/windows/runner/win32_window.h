@@ -52,6 +52,10 @@ class Win32Window {
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
 
+  // While recording, blink a red dot on the window icon's top right corner so
+  // the taskbar button shows the state. Stopping restores the normal icon.
+  void SetRecording(bool recording);
+
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
@@ -89,6 +93,14 @@ class Win32Window {
 
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
+
+  // Install the normal or the recording icon (|with_dot|) on the window.
+  void ApplyWindowIcons(bool with_dot);
+
+  bool recording_ = false;
+  bool recording_dot_ = false;
+  HICON icon_big_ = nullptr;
+  HICON icon_small_ = nullptr;
 
   bool quit_on_close_ = false;
 

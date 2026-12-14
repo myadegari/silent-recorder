@@ -18,6 +18,10 @@ namespace {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
+// Recording blink: timer id and half period for the taskbar dot.
+constexpr UINT_PTR kRecordingTimerId = 0x5252;
+constexpr UINT kRecordingBlinkMs = 600;
+
 /// Registry key for app theme preference.
 ///
 /// A value of 0 indicates apps should use dark mode. A non-zero or missing
@@ -145,6 +149,8 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   UpdateTheme(window);
+  // Start with the plain icon; the dot appears only while recording.
+  ApplyWindowIcons(false);
 
   return OnCreate();
 }
@@ -221,9 +227,28 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_TIMER:
+      if (wparam == kRecordingTimerId) {
+        recording_dot_ = !recording_dot_;
+        ApplyWindowIcons(recording_dot_);
+        return 0;
+      }
+      break;
+
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
+
+    case WM_SETTINGCHANGE:
+      // The Windows light/dark app theme lives in ImmersiveColorSet; keep
+      // the native title bar in step when the user switches appearance.
+      if (lparam != 0 &&
+          lstrcmpW(reinterpret_cast<LPCWSTR>(lparam),
+                   L"ImmersiveColorSet") == 0) {
+        UpdateTheme(hwnd);
+        return 0;
+      }
+      break;
   }
 
   return DefWindowProc(window_handle_, message, wparam, lparam);
@@ -233,9 +258,19 @@ void Win32Window::Destroy() {
   OnDestroy();
 
   if (window_handle_) {
+    KillTimer(window_handle_, kRecordingTimerId);
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
   }
+  if (icon_big_) {
+    DestroyIcon(icon_big_);
+    icon_big_ = nullptr;
+  }
+  if (icon_small_) {
+    DestroyIcon(icon_small_);
+    icon_small_ = nullptr;
+  }
+  recording_ = false;
   if (g_active_window_count == 0) {
     WindowClassRegistrar::GetInstance()->UnregisterWindowClass();
   }
@@ -278,6 +313,58 @@ bool Win32Window::OnCreate() {
 
 void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
+}
+
+void Win32Window::ApplyWindowIcons(bool with_dot) {
+  HWND window = window_handle_;
+  if (!window) {
+    return;
+  }
+  HINSTANCE instance = GetModuleHandle(nullptr);
+  const int id = with_dot ? IDI_REC_ICON : IDI_APP_ICON;
+
+  if (icon_big_) {
+    DestroyIcon(icon_big_);
+  }
+  if (icon_small_) {
+    DestroyIcon(icon_small_);
+  }
+  icon_big_ = static_cast<HICON>(LoadImage(
+      instance, MAKEINTRESOURCE(id), IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+      GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+  icon_small_ = static_cast<HICON>(LoadImage(
+      instance, MAKEINTRESOURCE(id), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+      LR_DEFAULTCOLOR));
+
+  SendMessage(window, WM_SETICON, ICON_BIG,
+              reinterpret_cast<LPARAM>(icon_big_));
+  SendMessage(window, WM_SETICON, ICON_SMALL,
+              reinterpret_cast<LPARAM>(icon_small_));
+}
+
+void Win32Window::SetRecording(bool recording) {
+  HWND window = window_handle_;
+  if (!window) {
+    recording_ = recording;
+    return;
+  }
+  if (recording) {
+    if (recording_) {
+      return;
+    }
+    recording_ = true;
+    recording_dot_ = true;
+    ApplyWindowIcons(true);
+    SetTimer(window, kRecordingTimerId, kRecordingBlinkMs, nullptr);
+  } else {
+    // Always restore the plain icon, even if we did not think we were
+    // recording: the dot must never exist outside recording.
+    recording_ = false;
+    KillTimer(window, kRecordingTimerId);
+    recording_dot_ = false;
+    ApplyWindowIcons(false);
+  }
 }
 
 void Win32Window::UpdateTheme(HWND const window) {

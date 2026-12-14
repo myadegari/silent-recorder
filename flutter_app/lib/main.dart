@@ -1,25 +1,290 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'engine_client.dart';
 
-// Fluent design tokens (Windows 11 dark). No page paints its own chrome
-// color outside this list; radii follow the system: 4 for controls,
-// 8 for cards.
-const mica = Color(0xFF202020);
-const micaAlt = Color(0xFF282828);
-const cardFill = Color(0xFF2B2B2B);
-const cardAlt = Color(0xFF323232);
-const strokeColor = Color(0xFF3D3D3D);
-const textDim = Color(0xFFA3A3A3);
-const accent = Color(0xFF4CC2FF);
-const accentText = Color(0xFF003E73);
-const recordRed = Color(0xFFE81123);
-const okColor = Color(0xFF6CCB5F);
-const warnColor = Color(0xFFFCE100);
-const errorColor = Color(0xFFFF99A4);
+/// Calls into the Windows runner (taskbar icon state).
+const MethodChannel _windowChannel = MethodChannel('silent_recorder/window');
+
+// Design tokens: one system, two appearances (see DESIGN.md). The app
+// follows the Windows app theme (ThemeMode.system). Dark is the macOS/HIG
+// ladder refined with the Raycast and Linear DESIGN.md systems; light is
+// the same ladder inverted for daylight. Depth comes from surfaces and
+// hairlines only: no drop shadows, no decorative gradients.
+@immutable
+class AppPalette extends ThemeExtension<AppPalette> {
+  AppPalette({
+    required this.canvas,
+    required this.plane,
+    required this.card,
+    required this.elevated,
+    required this.well,
+    required this.hairline,
+    required this.hairlineStrong,
+    required this.ink,
+    required this.textDim,
+    required this.textFaint,
+    required this.accent,
+    required this.ok,
+    required this.warn,
+    required this.error,
+    required this.tint,
+    required this.pillFill,
+    required this.pillText,
+    required this.disabledFill,
+    required this.sliderTrack,
+    required this.scrollbar,
+  });
+
+  final Color canvas;
+  final Color plane;
+  final Color card;
+  final Color elevated;
+  final Color well;
+  final Color hairline;
+  final Color hairlineStrong;
+  final Color ink;
+  final Color textDim;
+  final Color textFaint;
+  final Color accent;
+  final Color ok;
+  final Color warn;
+  final Color error;
+  final Color tint;
+  final Color pillFill;
+  final Color pillText;
+  final Color disabledFill;
+  final Color sliderTrack;
+  final Color scrollbar;
+
+  static AppPalette dark = AppPalette(
+    canvas: Color(0xFF161617),
+    plane: Color(0xFF1C1C1E),
+    card: Color(0xFF232325),
+    elevated: Color(0xFF2E2E31),
+    well: Color(0xFF111112),
+    hairline: Color(0x1AFFFFFF),
+    hairlineStrong: Color(0x2EFFFFFF),
+    ink: Color(0xFFF5F5F7),
+    textDim: Color(0xFFA1A1A6),
+    textFaint: Color(0xFF6E6E73),
+    // Brand pink, sampled from logo.png (stroke #F20068), lifted a little so
+    // icons and labels read on the dark canvas (5.0:1).
+    accent: Color(0xFFFF2D6E),
+    ok: Color(0xFF30D158),
+    warn: Color(0xFFFFD60A),
+    error: Color(0xFFFF453A),
+    tint: Color(0x0FFFFFFF),
+    pillFill: Color(0xFF2E2E31),
+    pillText: Color(0xFFFFFFFF),
+    disabledFill: Color(0xFF232325),
+    sliderTrack: Color(0xFF3A3A3D),
+    scrollbar: Color(0x29FFFFFF),
+  );
+
+  // Light: parchment canvas, white cards, ink text. The accent is the same
+  // brand pink, deepened so white labels on it stay readable (5.2:1).
+  static AppPalette light = AppPalette(
+    canvas: Color(0xFFF2F2F4),
+    plane: Color(0xFFFAFAFB),
+    card: Color(0xFFFFFFFF),
+    elevated: Color(0xFFEFEFF2),
+    well: Color(0xFFE8E8EC),
+    hairline: Color(0x1A000000),
+    hairlineStrong: Color(0x2E000000),
+    ink: Color(0xFF1C1C1E),
+    textDim: Color(0xFF6B6B70),
+    textFaint: Color(0xFF9B9BA1),
+    accent: Color(0xFFD6005A),
+    ok: Color(0xFF1B7F3B),
+    warn: Color(0xFF8A5A00),
+    error: Color(0xFFC22A22),
+    tint: Color(0x0D000000),
+    pillFill: Color(0xFFFFFFFF),
+    pillText: Color(0xFF1C1C1E),
+    disabledFill: Color(0xFFEFEFF2),
+    sliderTrack: Color(0xFFD8D8DE),
+    scrollbar: Color(0x29000000),
+  );
+
+  @override
+  AppPalette copyWith() => this;
+
+  @override
+  AppPalette lerp(ThemeExtension<AppPalette>? other, double t) =>
+      t < 0.5 ? this : (other as AppPalette? ?? this);
+}
+
+extension AppPaletteX on BuildContext {
+  AppPalette get palette =>
+      Theme.of(this).extension<AppPalette>() ?? AppPalette.dark;
+}
+
+ThemeData buildTheme(AppPalette p, Brightness brightness) {
+  final base = ThemeData(
+    brightness: brightness,
+    fontFamily: 'VazirmatnSoft',
+    fontFamilyFallback: const ['SegoeUI', 'Tahoma'],
+  );
+  return base.copyWith(
+    extensions: <ThemeExtension<dynamic>>[p],
+    scaffoldBackgroundColor: p.canvas,
+    colorScheme: ColorScheme(
+      brightness: brightness,
+      primary: p.accent,
+      onPrimary: Colors.white,
+      secondary: p.accent,
+      onSecondary: Colors.white,
+      error: p.error,
+      onError: Colors.white,
+      surface: p.card,
+      onSurface: p.ink,
+    ),
+    dividerColor: p.hairline,
+    iconButtonTheme: IconButtonThemeData(
+      style: ButtonStyle(
+        overlayColor: WidgetStatePropertyAll(p.tint),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(8)))),
+      ),
+    ),
+    textTheme: base.textTheme
+        .apply(bodyColor: p.ink, displayColor: p.ink)
+        .copyWith(bodyMedium: TextStyle(fontSize: 14, color: p.ink)),
+    sliderTheme: SliderThemeData(
+      activeTrackColor: p.accent,
+      inactiveTrackColor: p.sliderTrack,
+      thumbColor: Colors.white,
+      overlayColor: p.accent.withValues(alpha: 0.16),
+      trackHeight: 3,
+      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: const WidgetStatePropertyAll(Colors.white),
+      trackColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? p.accent : p.well),
+      trackOutlineColor: WidgetStateProperty.all(p.hairlineStrong),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith((s) =>
+          s.contains(WidgetState.selected) ? p.accent : Colors.transparent),
+      checkColor: const WidgetStatePropertyAll(Colors.white),
+      side: BorderSide(color: p.hairlineStrong),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(color: p.accent),
+    scrollbarTheme: ScrollbarThemeData(
+      thickness: const WidgetStatePropertyAll(5),
+      radius: const Radius.circular(3),
+      thumbColor: WidgetStateProperty.all(p.scrollbar),
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: BoxDecoration(
+        color: p.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: p.hairlineStrong),
+      ),
+      textStyle: TextStyle(fontSize: 12, color: p.ink),
+    ),
+  );
+}
+
+
+/// Two languages, one layout. Persian is RTL, English is LTR; the choice is
+/// saved in %APPDATA%\SilentRecorder\settings.json and survives restarts.
+enum AppLang { fa, en }
+
+class L10n {
+  const L10n._();
+
+  static const Map<String, List<String>> _table = {
+    "msg.driverInstalled": ["درایور کابل مجازی نصب شد و کابل شناسایی شد.", "Virtual cable driver installed and the cable was found."],
+    "msg.driverReboot": ["نصب درایور تمام شد. برای فعال شدن کابل، ویندوز را ری‌استارت کنید.", "Driver install finished. Restart Windows to activate the cable."],
+    "msg.driverFailed": ["نصب درایور ناموفق بود", "Driver install failed"],
+    "msg.routeFailed": ["تغییر خودکار خروجی نشد", "Could not switch the app output"],
+    "msg.noSource": ["منبعی انتخاب نشده است. اول «کل صفحه» یا یکی از پنجره‌های باز را انتخاب کنید.", "No source selected. Pick \"Entire screen\" or one of the open windows first."],
+    "msg.audioElsewhereA": ["شروع نشد: صدای این برنامه هنوز روی ", "Did not start: this app still plays on "],
+    "msg.audioElsewhereB": [" پخش می‌شود، پس فایل بی‌صدا می‌شد. خروجی برنامه خودکار روی CABLE Input گذاشته شده است؛ اگر برنامه در حال پخش است، چند لحظه صبر کنید یا پخش را دوباره شروع کنید. اگر درست نشد، در Volume Mixer ویندوز خروجی آن را روی CABLE Input بگذارید.", ", so the file would be silent. The app output was switched to CABLE Input automatically; if the app is playing, wait a moment or restart playback. If that does not work, set its output to CABLE Input in the Windows Volume Mixer."],
+    "msg.startFailed": ["شروع نشد", "Did not start"],
+    "msg.saved": ["ذخیره شد", "Saved"],
+    "msg.stopFailed": ["توقف ناموفق", "Stop failed"],
+    "msg.driverDownloadStarted": ["دانلود درایور کابل مجازی در پس‌زمینه شروع شد.", "Downloading the virtual cable driver in the background."],
+    "msg.driverBusy": ["نصب درایور از قبل در حال انجام است.", "The driver install is already running."],
+    "msg.installFailed": ["شروع نصب نشد", "Could not start the install"],
+    "msg.installStarted": ["نصب درایور شروع شد. تمامش کنید، ویندوز را ری‌استارت کنید و بعد «تشخیص دوباره» را بزنید.", "Driver install started. Finish it, restart Windows, then press \"Detect again\"."],
+    "msg.installerMissing": ["فایل نصب درایور پیدا نشد. فایل VBCABLE_Setup_x64.exe را انتخاب کنید.", "Driver setup file not found. Choose VBCABLE_Setup_x64.exe."],
+    "common.close": ["بستن", "Close"],
+    "loading": ["در حال آماده‌سازی…", "Getting ready…"],
+    "engine.failed": ["موتور برنامه شروع نشد", "The engine did not start"],
+    "source.title": ["منبع ضبط", "Recording source"],
+    "source.refreshTooltip": ["تازه‌سازی فهرست پنجره‌ها (F5)", "Refresh the window list (F5)"],
+    "source.screen": ["کل صفحه", "Entire screen"],
+    "source.screenSub": ["مانیتور اصلی", "Main monitor"],
+    "source.openWindows": ["پنجره‌های باز", "Open windows"],
+    "source.empty": ["پنجره‌ای پیدا نشد", "No window found"],
+    "source.emptyHint": ["برنامه را باز کنید و بعد فهرست را تازه کنید.", "Open an app, then refresh the list."],
+    "source.refresh": ["تازه‌سازی فهرست", "Refresh list"],
+    "source.screenLine": ["کل صفحه — مانیتور اصلی", "Entire screen — main monitor"],
+    "source.none": ["منبعی انتخاب نشده است", "No source selected"],
+    "source.selected": ["منبع انتخاب‌شده", "Selected source"],
+    "card.video": ["تصویر", "Video"],
+    "field.quality": ["کیفیت", "Quality"],
+    "field.fps": ["نرخ فریم", "Frame rate"],
+    "field.videoBitrate": ["بیت‌ریت ویدیو", "Video bitrate"],
+    "field.mouse": ["نشانگر ماوس", "Mouse pointer"],
+    "mouse.capture": ["در ضبط دیده شود", "Show in recording"],
+    "card.audio": ["صدا", "Audio"],
+    "field.audioBitrate": ["بیت‌ریت صدا", "Audio bitrate"],
+    "card.output": ["خروجی", "Output"],
+    "output.pick": ["انتخاب پوشه…", "Choose folder…"],
+    "page.title": ["ضبط", "Record"],
+    "page.noSource": ["منبعی انتخاب نشده است. «کل صفحه» یا یکی از پنجره‌های باز را انتخاب کنید. تا انتخاب نکنید، ضبط شروع نمی‌شود.", "No source selected. Pick \"Entire screen\" or one of the open windows. Recording will not start until you do."],
+    "audio.app": ["فقط همین برنامه", "This app only"],
+    "audio.appSub": ["صدا فقط از برنامهٔ انتخاب‌شده گرفته می‌شود؛ بقیهٔ برنامه‌ها در ضبط نیستند.", "Audio comes only from the selected app; other apps are not in the recording."],
+    "audio.cableMissing": ["کابل مجازی (نصب نیست)", "Virtual cable (not installed)"],
+    "audio.cable": ["کابل مجازی", "Virtual cable"],
+    "audio.cableMissingSub": ["برای این گزینه درایور VB-CABLE باید نصب باشد.", "This option needs the VB-CABLE driver."],
+    "audio.cableSub": ["صدای برنامهٔ انتخاب‌شده فقط در فایل ضبط می‌شود و از بلندگو پخش نمی‌شود.", "The selected app is recorded only, and is not played on the speakers."],
+    "audio.system": ["کل سیستم", "Whole system"],
+    "audio.systemSub": ["صدای همهٔ برنامه‌ها ضبط می‌شود.", "Audio from every app is recorded."],
+    "audio.none": ["بدون صدا", "No audio"],
+    "audio.noneSub": ["فقط تصویر ضبط می‌شود.", "Only video is recorded."],
+    "audio.screenInfo": ["در حالت کل صفحه، تصویر مانیتور اصلی ضبط می‌شود و صدا فقط «کل سیستم» یا «بدون صدا» است؛ صدای یک برنامهٔ جدا در این حالت وجود ندارد. برای صدای فقط یک برنامه، پنجره‌اش را انتخاب کنید.", "In entire-screen mode the main monitor is recorded, and audio can only be \"Whole system\" or \"No audio\"; a single app has no separate audio here. To record one app, pick its window."],
+    "audio.cableInfo": ["خروجی برنامهٔ انتخاب‌شده خودکار روی کابل مجازی گذاشته می‌شود؛ فقط همان برنامه بی‌صدا می‌شود و بقیه روی بلندگو می‌مانند. اگر برنامه در حال پخش است، پخش را متوقف و دوباره شروع کنید.", "The selected app output is switched to the virtual cable automatically; only that app is muted and the rest stay on the speakers. If the app is playing, stop and start playback again."],
+    "audio.detected": ["شناسایی شد", "Detected"],
+    "audio.onCable": ["صدای برنامه روی CABLE Input است. مسیر درست است.", "The app audio is on CABLE Input. The route is correct."],
+    "audio.elsewhereA": ["صدای برنامه هنوز روی ", "The app audio still plays on "],
+    "audio.elsewhereB": [" پخش می‌شود و در ضبط نخواهد بود. دوباره «کابل مجازی» را انتخاب کنید یا در Volume Mixer خروجی آن را روی CABLE Input بگذارید.", " and will not be in the recording. Pick \"Virtual cable\" again, or set its output to CABLE Input in the Volume Mixer."],
+    "audio.noSignal": ["هنوز صدایی از این برنامه نیامده است. چیزی در آن پخش کنید تا مسیر بررسی شود.", "No audio from this app yet. Play something in it so the route can be checked."],
+    "audio.appInfo": ["برای بی‌صدا کردن خود برنامه، «کابل مجازی» را انتخاب کنید. بدون آن، ویندوز صدای برنامه را قطع نمی‌کند.", "To mute the app itself, pick \"Virtual cable\". Without it, Windows does not cut the app audio."],
+    "audio.noDevice": ["ویندوز بدون دستگاه صدای مجازی نمی‌تواند یک برنامه را از بلندگو قطع کند. درایور VB-CABLE را نصب کنید تا این گزینه را داشته باشید.", "Without a virtual audio device, Windows cannot cut one app from the speakers. Install the VB-CABLE driver to get this option."],
+    "driver.autoInstall": ["دانلود و نصب خودکار درایور", "Download and install the driver"],
+    "driver.manual": ["نصب دستی…", "Install manually…"],
+    "cable.found": ["کابل مجازی پیدا شد.", "Virtual cable found."],
+    "cable.notFound": ["کابل مجازی هنوز پیدا نشد. بعد از نصب درایور ویندوز را ری‌استارت کنید.", "Virtual cable not found yet. Restart Windows after the driver install."],
+    "cable.detectAgain": ["تشخیص دوباره", "Detect again"],
+    "vendor.page": ["صفحهٔ سازنده", "Vendor page"],
+    "driver.downloading": ["در حال دانلود درایور کابل…", "Downloading the cable driver…"],
+    "driver.extracting": ["در حال آماده‌سازی فایل‌های درایور…", "Preparing the driver files…"],
+    "driver.launching": ["در حال باز کردن نصب‌کنندهٔ درایور…", "Opening the driver installer…"],
+    "driver.waiting": ["نصب‌کنندهٔ درایور باز است. نصب را تمام کنید. پنجرهٔ برنامه می‌تواند باز بماند.", "The driver installer is open. Finish the install. This window can stay open."],
+    "frames.unit": ["فریم", "frames"],
+    "record.stop": ["توقف ضبط", "Stop recording"],
+    "record.start": ["شروع ضبط", "Start recording"],
+    "record.stopTip": ["توقف ضبط (Ctrl+Enter)", "Stop recording (Ctrl+Enter)"],
+    "record.startTip": ["شروع ضبط (Ctrl+Enter)", "Start recording (Ctrl+Enter)"],
+    "lang.tooltip": ["زبان برنامه", "App language"],
+  };
+
+  static String t(String key, AppLang lang) {
+    final row = _table[key];
+    if (row == null) return key;
+    return lang == AppLang.fa ? row[0] : row[1];
+  }
+}
 
 void main() => runApp(const SilentRecorderApp());
 
@@ -29,54 +294,11 @@ class SilentRecorderApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'ضبط‌کنندهٔ بی‌صدا',
+      title: 'Silent Recorder',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: mica,
-        colorScheme: const ColorScheme.dark(
-          primary: accent,
-          surface: cardFill,
-          error: recordRed,
-        ),
-        // Vazirmatn Soft (Persian-first UI). Segoe UI is only a
-        // fallback for glyphs it lacks; Tahoma stays last for safety.
-        fontFamily: 'VazirmatnSoft',
-        fontFamilyFallback: const ['SegoeUI', 'Tahoma'],
-        sliderTheme: const SliderThemeData(
-          activeTrackColor: accent,
-          inactiveTrackColor: strokeColor,
-          thumbColor: Color(0xFFFFFFFF),
-          overlayColor: Color(0x294CC2FF),
-          trackHeight: 4,
-          thumbShape: RoundSliderThumbShape(enabledThumbRadius: 9),
-        ),
-        switchTheme: SwitchThemeData(
-          thumbColor: WidgetStateProperty.resolveWith(
-              (s) => s.contains(WidgetState.selected)
-                  ? Colors.white
-                  : textDim),
-          trackColor: WidgetStateProperty.resolveWith(
-              (s) => s.contains(WidgetState.selected)
-                  ? accent
-                  : cardAlt),
-          trackOutlineColor:
-              WidgetStateProperty.all(strokeColor),
-        ),
-        checkboxTheme: CheckboxThemeData(
-          fillColor: WidgetStateProperty.resolveWith(
-              (s) => s.contains(WidgetState.selected)
-                  ? accent
-                  : Colors.transparent),
-          checkColor: WidgetStateProperty.all(accentText),
-          side: const BorderSide(color: strokeColor),
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(4)),
-        ),
-        progressIndicatorTheme:
-            const ProgressIndicatorThemeData(color: accent),
-        textTheme: const TextTheme(bodyMedium: TextStyle(fontSize: 14.5)),
-      ),
+      theme: buildTheme(AppPalette.light, Brightness.light),
+      darkTheme: buildTheme(AppPalette.dark, Brightness.dark),
+      themeMode: ThemeMode.system,
       home: const RecorderPage(),
     );
   }
@@ -92,8 +314,64 @@ class RecorderPage extends StatefulWidget {
 }
 
 class _RecorderPageState extends State<RecorderPage> {
+  AppPalette get _palette => context.palette;
+  Color get mica => _palette.canvas;
+  Color get micaAlt => _palette.plane;
+  Color get cardFill => _palette.card;
+  Color get cardAlt => _palette.elevated;
+  Color get wellFill => _palette.well;
+  Color get strokeColor => _palette.hairline;
+  Color get strokeStrong => _palette.hairlineStrong;
+  Color get textDim => _palette.textDim;
+  Color get textFaint => _palette.textFaint;
+  Color get accent => _palette.accent;
+  Color get okColor => _palette.ok;
+  Color get warnColor => _palette.warn;
+  Color get errorColor => _palette.error;
+
+  AppLang _lang = AppLang.fa;
+  bool get _rtl => _lang == AppLang.fa;
+  String t(String key) => L10n.t(key, _lang);
+
+  static File get _settingsFile {
+    final base = Platform.environment['APPDATA'] ??
+        Platform.environment['LOCALAPPDATA'] ??
+        Directory.current.path;
+    return File('$base\\SilentRecorder\\settings.json');
+  }
+
+  Future<void> _loadLang() async {
+    var lang = AppLang.fa;
+    try {
+      final f = _settingsFile;
+      if (await f.exists()) {
+        final m = RegExp(r'"lang"\s*:\s*"(fa|en)"')
+            .firstMatch(await f.readAsString());
+        if (m != null) {
+          lang = m.group(1) == 'en' ? AppLang.en : AppLang.fa;
+        }
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _lang = lang);
+  }
+
+  Future<void> _setTaskbarRecording(bool on) async {
+    try {
+      await _windowChannel.invokeMethod<void>('setRecording', on);
+    } catch (_) {}
+  }
+
+  Future<void> _setLang(AppLang lang) async {
+    if (lang == _lang) return;
+    setState(() => _lang = lang);
+    try {
+      final f = _settingsFile;
+      await f.parent.create(recursive: true);
+      await f.writeAsString('{"lang":"${lang.name}"}');
+    } catch (_) {}
+  }
+
   final engine = EngineClient();
-  final _routeTimer = Timer.periodic(const Duration(seconds: 2), (_) {});
 
   List<WindowInfo> _windows = [];
   int? _selectedHwnd;
@@ -132,7 +410,6 @@ class _RecorderPageState extends State<RecorderPage> {
   String? _lastFile;
 
   DriverState _driver = const DriverState(kind: 'idle');
-  bool _bannerDismissed = false;
 
   String? _message;
   bool _messageOk = true;
@@ -143,7 +420,7 @@ class _RecorderPageState extends State<RecorderPage> {
   @override
   void initState() {
     super.initState();
-    _routeTimer.cancel();
+    _loadLang();
     _boot();
   }
 
@@ -157,13 +434,14 @@ class _RecorderPageState extends State<RecorderPage> {
           if (!mounted) return;
           setState(() => _driver = state);
           if (state.kind == 'done') {
-            _message = 'درایور کابل مجازی نصب شد و کابل شناسایی شد.';
+            _message = t('msg.driverInstalled');
             _messageOk = true;
+            _detectCable();
           } else if (state.kind == 'reboot') {
-            _message = 'نصب درایور تمام شد. برای فعال شدن کابل، ویندوز را ری‌استارت کنید.';
+            _message = t('msg.driverReboot');
             _messageOk = true;
           } else if (state.kind == 'failed') {
-            _message = 'نصب درایور ناموفق بود: ${state.error}';
+            _message = '${t('msg.driverFailed')}: ${state.error}';
             _messageOk = false;
           }
         }
@@ -203,6 +481,7 @@ class _RecorderPageState extends State<RecorderPage> {
 
   @override
   void dispose() {
+    _setTaskbarRecording(false);
     _statusTimer?.cancel();
     _routingTimer?.cancel();
     _eventSub?.cancel();
@@ -292,7 +571,7 @@ class _RecorderPageState extends State<RecorderPage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _message = 'تغییر خودکار خروجی نشد: $e';
+          _message = '${t('msg.routeFailed')}: $e';
           _messageOk = false;
         });
       }
@@ -324,7 +603,7 @@ class _RecorderPageState extends State<RecorderPage> {
     final pid = _screenMode ? 0 : _selectedPid;
     if (!_screenMode && pid == null) {
       setState(() {
-        _message = 'منبعی انتخاب نشده است. اول «کل صفحه» یا یکی از پنجره‌های باز را انتخاب کنید.';
+        _message = t('msg.noSource');
         _messageOk = false;
       });
       return;
@@ -336,7 +615,7 @@ class _RecorderPageState extends State<RecorderPage> {
         if (r.kind == 'elsewhere') {
           setState(() {
             _message =
-                'شروع نشد: صدای این برنامه هنوز روی ${r.device} پخش می‌شود، پس فایل بی‌صدا می‌شد. خروجی برنامه خودکار روی CABLE Input گذاشته شده است؛ اگر برنامه در حال پخش است، چند لحظه صبر کنید یا پخش را دوباره شروع کنید. اگر درست نشد، در Volume Mixer ویندوز خروجی آن را روی CABLE Input بگذارید.';
+                '${t('msg.audioElsewhereA')}${r.device}${t('msg.audioElsewhereB')}';
             _messageOk = false;
           });
           return;
@@ -374,10 +653,11 @@ class _RecorderPageState extends State<RecorderPage> {
         _size = 0;
         _message = null;
       });
+      _setTaskbarRecording(true);
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _message = 'شروع نشد: $e';
+        _message = '${t('msg.startFailed')}: $e';
         _messageOk = false;
       });
     }
@@ -390,14 +670,15 @@ class _RecorderPageState extends State<RecorderPage> {
       setState(() {
         _recording = false;
         _lastFile = path;
-        _message = 'ذخیره شد: $path';
+        _message = '${t('msg.saved')}: $path';
         _messageOk = true;
       });
+      _setTaskbarRecording(false);
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _recording = false;
-        _message = 'توقف ناموفق: $e';
+        _message = '${t('msg.stopFailed')}: $e';
         _messageOk = false;
       });
     }
@@ -408,16 +689,15 @@ class _RecorderPageState extends State<RecorderPage> {
       final started = await engine.installDriver();
       if (!mounted) return;
       setState(() {
-        _bannerDismissed = true;
         _message = started
-            ? 'دانلود درایور کابل مجازی در پس‌زمینه شروع شد.'
-            : 'نصب درایور از قبل در حال انجام است.';
+            ? t('msg.driverDownloadStarted')
+            : t('msg.driverBusy');
         _messageOk = true;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _message = 'شروع نصب نشد: $e';
+        _message = '${t('msg.installFailed')}: $e';
         _messageOk = false;
       });
     }
@@ -432,7 +712,7 @@ class _RecorderPageState extends State<RecorderPage> {
         if (!mounted) return;
         setState(() {
           _message =
-              'نصب درایور شروع شد. تمامش کنید، ویندوز را ری‌استارت کنید و بعد «تشخیص دوباره» را بزنید.';
+              t('msg.installStarted');
           _messageOk = true;
         });
         return;
@@ -441,7 +721,7 @@ class _RecorderPageState extends State<RecorderPage> {
       if (!mounted) return;
       setState(() {
         _message =
-            'نصب درایور شروع شد. تمامش کنید، ویندوز را ری‌استارت کنید و بعد «تشخیص دوباره» را بزنید.';
+            t('msg.installStarted');
         _messageOk = true;
       });
     } on EngineException catch (e) {
@@ -449,7 +729,7 @@ class _RecorderPageState extends State<RecorderPage> {
         if (!mounted) return;
         setState(() {
           _message =
-              'فایل نصب درایور پیدا نشد. فایل VBCABLE_Setup_x64.exe را انتخاب کنید.';
+              t('msg.installerMissing');
           _messageOk = false;
         });
       } else if (mounted) {
@@ -482,38 +762,31 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // Fluent layout. One page, no navigation: source pane (right, RTL first),
-  // setting cards over Mica, one command bar pinned at the bottom.
+  // macOS-style layout. One page, no navigation: source pane (right, RTL first),
+  // setting cards, one command bar pinned at the bottom.
   // Shortcuts: Ctrl+Enter toggles recording, F5 refreshes the window list.
   // ---------------------------------------------------------------------------
 
   ButtonStyle get _primaryStyle => ElevatedButton.styleFrom(
+        disabledBackgroundColor: _palette.disabledFill,
+        disabledForegroundColor: textFaint,
         backgroundColor: accent,
-        foregroundColor: accentText,
-        elevation: 0,
-        minimumSize: const Size(88, 36),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-      );
-
-  ButtonStyle get _stopStyle => ElevatedButton.styleFrom(
-        backgroundColor: recordRed,
         foregroundColor: Colors.white,
+        overlayColor: Colors.white.withValues(alpha: 0.14),
         elevation: 0,
         minimumSize: const Size(88, 36),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
       );
 
   ButtonStyle get _secondaryStyle => OutlinedButton.styleFrom(
         backgroundColor: cardAlt,
-        foregroundColor: Colors.white,
-        side: const BorderSide(color: strokeColor),
+        foregroundColor: _palette.ink,
+        side: BorderSide(color: strokeColor),
         minimumSize: const Size(64, 36),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         textStyle: const TextStyle(fontSize: 14),
       );
 
@@ -521,18 +794,18 @@ class _RecorderPageState extends State<RecorderPage> {
         foregroundColor: textDim,
         minimumSize: const Size(48, 36),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         textStyle: const TextStyle(fontSize: 14),
       );
-
-  TextStyle get _captionDim => const TextStyle(fontSize: 12, color: textDim);
+  TextStyle get _captionDim =>
+      TextStyle(fontSize: 12, color: textDim, height: 1.35);
 
   Widget _card({required List<Widget> children}) {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         color: cardFill,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: strokeColor),
       ),
       child: Column(
@@ -542,27 +815,38 @@ class _RecorderPageState extends State<RecorderPage> {
     );
   }
 
+  // Card heading: a quiet icon tile (Raycast app-tile idea) plus the
+  // section name. Muted so the content stays the loudest layer.
   Widget _cardHeader(IconData icon, String title) {
     return Row(
       children: [
-        Icon(icon, size: 20, color: accent),
-        const SizedBox(width: 10),
+        Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            color: _palette.tint,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          alignment: Alignment.center,
+          child: Icon(icon, size: 14, color: textDim),
+        ),
+        const SizedBox(width: 8),
         Text(title,
             style: const TextStyle(
-                fontSize: 14, fontWeight: FontWeight.w600)),
+                fontSize: 14, fontWeight: FontWeight.w600, height: 1.3)),
       ],
     );
   }
-
-  /// Fluent InfoBar: status always carries an icon next to its color.
+  /// Status strip: translucent tint of the state color, colored icon
+  /// and border, normal text. Exactly one bar per region at a time.
   Widget _infoBar(IconData icon, Color color, String text,
       {List<Widget> actions = const [], VoidCallback? onClose}) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: cardAlt,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -576,7 +860,7 @@ class _RecorderPageState extends State<RecorderPage> {
               onPressed: onClose,
               icon: const Icon(Icons.close, size: 16),
               color: textDim,
-              tooltip: 'بستن',
+              tooltip: t('common.close'),
               constraints: const BoxConstraints(maxWidth: 32, maxHeight: 32),
               padding: EdgeInsets.zero,
             ),
@@ -584,11 +868,10 @@ class _RecorderPageState extends State<RecorderPage> {
       ),
     );
   }
-
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Scaffold(
+      return Scaffold(
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -599,7 +882,7 @@ class _RecorderPageState extends State<RecorderPage> {
                   child: CircularProgressIndicator(
                       color: accent, strokeWidth: 3)),
               SizedBox(height: 16),
-              Text('در حال آماده‌سازی…', style: TextStyle(color: textDim)),
+              Text(t('loading'), style: TextStyle(color: textDim)),
             ],
           ),
         ),
@@ -613,15 +896,15 @@ class _RecorderPageState extends State<RecorderPage> {
             child: Padding(
               padding: const EdgeInsets.all(36),
               child: _card(children: [
-                const Icon(Icons.error_outline, color: errorColor, size: 40),
+                Icon(Icons.error_outline, color: errorColor, size: 40),
                 const SizedBox(height: 16),
-                const Text('موتور برنامه شروع نشد',
+                Text(t('engine.failed'),
                     style: TextStyle(
                         fontSize: 20, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 8),
                 Text(_engineError!, style: TextStyle(color: textDim, height: 1.5)),
                 const SizedBox(height: 12),
-                const Text(
+                Text(
                   'فایل sr-engine.exe باید در همان پوشهٔ برنامه باشد. آن را کنار برنامه بگذارید و برنامه را دوباره باز کنید.',
                   style: TextStyle(color: textDim, height: 1.5),
                 ),
@@ -632,7 +915,7 @@ class _RecorderPageState extends State<RecorderPage> {
       );
     }
     return Directionality(
-      textDirection: TextDirection.rtl,
+      textDirection: _rtl ? TextDirection.rtl : TextDirection.ltr,
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.enter, control: true):
@@ -650,7 +933,6 @@ class _RecorderPageState extends State<RecorderPage> {
             backgroundColor: mica,
             body: Column(
               children: [
-                _buildTitleBar(),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, c) {
@@ -675,68 +957,6 @@ class _RecorderPageState extends State<RecorderPage> {
     );
   }
 
-  Widget _buildTitleBar() {
-    return Container(
-      height: 56,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: const BoxDecoration(
-        color: micaAlt,
-        border: Border(bottom: BorderSide(color: strokeColor)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: accent,
-              borderRadius: BorderRadius.circular(4),
-            ),
-            alignment: Alignment.center,
-            child: const Text('SR',
-                style: TextStyle(
-                    color: accentText,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700)),
-          ),
-          const SizedBox(width: 12),
-          const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text('ضبط‌کنندهٔ بی‌صدا',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-              Text('تصویر مستقیم خود پنجره + صدای مجزای برنامه',
-                  style: TextStyle(fontSize: 12, color: textDim)),
-            ],
-          ),
-          const Spacer(),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: cardFill,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: strokeColor),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.circle,
-                    size: 10, color: _recording ? recordRed : okColor),
-                const SizedBox(width: 8),
-                Text(_recording ? 'در حال ضبط' : 'آماده',
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: _recording ? errorColor : okColor)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _sourceRow({
     required IconData icon,
     required String title,
@@ -745,39 +965,33 @@ class _RecorderPageState extends State<RecorderPage> {
     required VoidCallback? onTap,
   }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       child: Semantics(
         selected: picked,
         button: true,
         label: title,
         child: Material(
-          color: picked ? cardAlt : Colors.transparent,
-          borderRadius: BorderRadius.circular(4),
+          color: picked ? accent : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
           child: InkWell(
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(12),
+            hoverColor: picked ? null : _palette.tint,
             onTap: onTap,
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(4),
-                border: Border(
-                  right: BorderSide(
-                      color: picked ? accent : Colors.transparent, width: 3),
-                ),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               child: Row(
                 children: [
                   Container(
-                    width: 36,
-                    height: 36,
+                    width: 28,
+                    height: 28,
                     decoration: BoxDecoration(
-                      color: picked ? cardFill : cardAlt,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: strokeColor),
+                      color: picked ? Colors.white24 : Colors.transparent,
+                      borderRadius: BorderRadius.circular(7),
                     ),
-                    child: Icon(icon, size: 18, color: accent),
+                    child: Icon(icon,
+                        size: 16, color: picked ? Colors.white : textDim),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 9),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -785,12 +999,20 @@ class _RecorderPageState extends State<RecorderPage> {
                         Text(title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 14, height: 1.3)),
+                            style: TextStyle(
+                                fontSize: 14,
+                                height: 1.3,
+                                fontWeight: picked
+                                    ? FontWeight.w700
+                                    : FontWeight.normal,
+                                color: picked ? Colors.white : null)),
                         const SizedBox(height: 2),
                         Text(subtitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: _captionDim),
+                            style: _captionDim.copyWith(
+                                color:
+                                    picked ? Colors.white70 : textDim)),
                       ],
                     ),
                   ),
@@ -802,45 +1024,52 @@ class _RecorderPageState extends State<RecorderPage> {
       ),
     );
   }
-
   Widget _buildSourcePane() {
     return Container(
-      color: micaAlt,
+      decoration: BoxDecoration(
+        color: micaAlt,
+        border: BorderDirectional(end: BorderSide(color: strokeColor)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
             child: Row(
               children: [
-                const Expanded(
-                  child: Text('منبع ضبط',
+                Expanded(
+                  child: Text(t('source.title'),
                       style: TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.w600)),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35)),
                 ),
-                Tooltip(
-                  message: 'تازه‌سازی فهرست پنجره‌ها (F5)',
-                  child: TextButton.icon(
-                    onPressed: _recording ? null : _refreshWindows,
-                    style: _secondaryStyle,
-                    icon: const Icon(Icons.refresh, size: 16),
-                    label: const Text('تازه‌سازی'),
-                  ),
+                IconButton(
+                  onPressed: _recording ? null : _refreshWindows,
+                  icon: Icon(Icons.refresh, size: 18, color: textDim),
+                  tooltip: t('source.refreshTooltip'),
+                  constraints:
+                      const BoxConstraints(maxWidth: 32, maxHeight: 32),
+                  padding: EdgeInsets.zero,
                 ),
               ],
             ),
           ),
           _sourceRow(
             icon: Icons.monitor_outlined,
-            title: 'کل صفحه',
-            subtitle: 'مانیتور اصلی · فقط صدای کل سیستم یا بی‌صدا',
+            title: t('source.screen'),
+            subtitle: t('source.screenSub'),
             picked: _screenMode,
             onTap: _recording ? null : _pickScreen,
           ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(20, 10, 20, 4),
-            child: Text('پنجره‌های باز — برای شروع، یکی را انتخاب کنید',
-                style: TextStyle(color: textDim, fontSize: 12)),
+          Padding(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Text(t('source.openWindows'),
+                style: TextStyle(
+                    color: textDim,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    height: 1.35)),
           ),
           Expanded(
             child: _windows.isEmpty
@@ -849,21 +1078,21 @@ class _RecorderPageState extends State<RecorderPage> {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(Icons.desktop_windows_outlined,
+                        Icon(Icons.desktop_windows_outlined,
                             size: 40, color: textDim),
                         const SizedBox(height: 12),
-                        const Text('پنجره‌ای پیدا نشد',
+                        Text(t('source.empty'),
                             style: TextStyle(
                                 fontSize: 14, fontWeight: FontWeight.w600)),
                         const SizedBox(height: 6),
-                        Text('برنامه را باز کنید و بعد فهرست را تازه کنید.',
+                        Text(t('source.emptyHint'),
                             textAlign: TextAlign.center,
                             style: TextStyle(color: textDim, height: 1.5)),
                         const SizedBox(height: 16),
                         OutlinedButton(
                           onPressed: _recording ? null : _refreshWindows,
                           style: _secondaryStyle,
-                          child: const Text('تازه‌سازی فهرست'),
+                          child: Text(t('source.refresh')),
                         ),
                       ],
                     ),
@@ -893,135 +1122,212 @@ class _RecorderPageState extends State<RecorderPage> {
     final selected =
         _windows.where((w) => w.hwnd == _selectedHwnd).firstOrNull;
     final sourceLine = _screenMode
-        ? 'کل صفحه — مانیتور اصلی'
-        : (selected == null ? 'منبعی انتخاب نشده است' : selected.title);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(36, 28, 36, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Text('ضبط',
-              style: TextStyle(fontSize: 28, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 4),
+        ? t('source.screenLine')
+        : (selected == null ? t('source.none') : selected.title);
+
+    Widget buildVideoCard() => _card(children: [
+          _cardHeader(Icons.videocam_outlined, t('card.video')),
+          const SizedBox(height: 10),
+          _settingRow(t('field.quality'), _segmentedQuality(recording)),
           const SizedBox(height: 12),
-          if (!_screenMode && selected == null)
-            _infoBar(Icons.warning_amber_outlined, warnColor,
-                'منبعی انتخاب نشده است. از پنل سمت راست «کل صفحه» یا یکی از پنجره‌های باز را انتخاب کنید. تا انتخاب نکنید، ضبط شروع نمی‌شود.')
-          else
-            Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: cardAlt,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: accent.withValues(alpha: 0.55)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.check_circle_outline,
-                      size: 20, color: accent),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text('منبع انتخاب‌شده: $sourceLine',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(height: 1.4)),
+          _sliderRow(t('field.fps'), _fps.roundToDouble(), 15, 60, 1,
+              (v) => '${v.toInt()} fps', recording,
+              (v) => setState(() => _fps = v.toInt())),
+          const SizedBox(height: 12),
+          _sliderRow(t('field.videoBitrate'), _videoKbps.toDouble(), 500, 30000, 250,
+              (v) => '${v.toInt()} kbps', recording,
+              (v) => setState(() => _videoKbps = v.toInt())),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              SizedBox(
+                  width: 120,
+                  child: Text(t('field.mouse'),
+                      style: TextStyle(fontSize: 14, color: textDim))),
+              // Scaled down to sit with the 36px controls instead of the
+              // chunky 52x32 Material default.
+              SizedBox(
+                width: 42,
+                height: 24,
+                child: FittedBox(
+                  fit: BoxFit.fill,
+                  child: Switch(
+                    value: _drawMouse,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onChanged: recording
+                        ? null
+                        : (v) => setState(() => _drawMouse = v),
                   ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(t('mouse.capture')),
+            ],
+          ),
+        ]);
+
+    Widget buildAudioCard({required bool twoTileColumns}) => _card(children: [
+          _cardHeader(Icons.volume_up_outlined, t('card.audio')),
+          const SizedBox(height: 10),
+          _audioModes(recording, twoColumns: twoTileColumns),
+          if (_audioMode != AudioMode.none) ...[
+            const SizedBox(height: 12),
+            _sliderRow(t('field.audioBitrate'), _audioKbps.toDouble(), 64, 320, 32,
+                (v) => '${v.toInt()} kbps', recording,
+                (v) => setState(() => _audioKbps = v.toInt())),
+          ],
+          const SizedBox(height: 4),
+          _audioExplanation(recording),
+        ]);
+
+    Widget buildOutputCard() => _card(children: [
+          _cardHeader(Icons.folder_outlined, t('card.output')),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              OutlinedButton(
+                onPressed: recording
+                    ? null
+                    : () async {
+                        final picked = await engine.pickFolder();
+                        if (picked != null && mounted) {
+                          setState(() => _outputDir = picked);
+                        }
+                      },
+                style: _secondaryStyle,
+                child: Text(t('output.pick')),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _outputDir ?? r'C:\Users\mehyad\Videos\SilentRecorder',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _captionDim,
+                ),
+              ),
+            ],
+          ),
+        ]);
+
+    // Page header stays at the top. The card block is capped at 1080 and
+    // centered in the space that is left, so tall windows stay balanced
+    // instead of leaving a large empty area under the cards.
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(t('page.title'),
+            style: TextStyle(
+                fontSize: 26, fontWeight: FontWeight.w600, height: 1.3)),
+        const SizedBox(height: 4),
+        if (_screenMode || selected != null) ...[
+          Text('${t('source.selected')}: $sourceLine',
+              style: TextStyle(fontSize: 13, color: textDim, height: 1.45)),
+          const SizedBox(height: 16),
+        ],
+        if (!_screenMode && selected == null)
+          _infoBar(Icons.warning_amber_outlined, warnColor,
+              t('page.noSource')),
+        const SizedBox(height: 8),
+        _driverProgress(),
+      ],
+    );
+
+    final cards = LayoutBuilder(
+      builder: (context, c) {
+        // Card grid: two columns when there is room, one on narrow
+        // windows. Preview + output share a column and audio sits in
+        // the other, so each card keeps its natural height (no dead
+        // space inside a card) and the bottoms stay close.
+        final grid = c.maxWidth >= 860;
+        final cardWidth = grid ? (c.maxWidth - 16) / 2 : c.maxWidth;
+        final twoTileColumns = (cardWidth - 40) >= 360;
+        final videoCard = buildVideoCard();
+        final audioCard = buildAudioCard(twoTileColumns: twoTileColumns);
+        final outputCard = buildOutputCard();
+        if (!grid) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              videoCard,
+              const SizedBox(height: 16),
+              audioCard,
+              const SizedBox(height: 16),
+              outputCard,
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  videoCard,
+                  const SizedBox(height: 16),
+                  outputCard,
                 ],
               ),
             ),
-          const SizedBox(height: 24),
-          _driverPanel(recording),
-          _card(children: [
-            _cardHeader(Icons.videocam_outlined, 'تصویر'),
-            const SizedBox(height: 20),
-            _settingRow('کیفیت', _segmentedQuality(recording)),
-            const SizedBox(height: 16),
-            _sliderRow('نرخ فریم', _fps.roundToDouble(), 15, 60, 1,
-                (v) => '${v.toInt()} fps', recording,
-                (v) => setState(() => _fps = v.toInt())),
-            const SizedBox(height: 16),
-            _sliderRow('بیت‌ریت ویدیو', _videoKbps.toDouble(), 500, 30000, 250,
-                (v) => '${v.toInt()} kbps', recording,
-                (v) => setState(() => _videoKbps = v.toInt())),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                const SizedBox(
-                    width: 120,
-                    child: Text('نشانگر ماوس',
-                        style: TextStyle(fontWeight: FontWeight.w600))),
-                Switch(
-                  value: _drawMouse,
-                  onChanged: recording
-                      ? null
-                      : (v) => setState(() => _drawMouse = v),
-                ),
-                const SizedBox(width: 8),
-                const Text('در ضبط دیده شود'),
-              ],
+            const SizedBox(width: 16),
+            Expanded(child: audioCard),
+          ],
+        );
+      },
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(32, 24, 32, 0),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1080),
+              child: header,
             ),
-          ]),
-          const SizedBox(height: 16),
-          _card(children: [
-            _cardHeader(Icons.volume_up_outlined, 'صدا'),
-            const SizedBox(height: 12),
-            _audioModes(recording),
-            if (_audioMode != AudioMode.none) ...[
-              const SizedBox(height: 16),
-              _sliderRow('بیت‌ریت صدا', _audioKbps.toDouble(), 64, 320, 32,
-                  (v) => '${v.toInt()} kbps', recording,
-                  (v) => setState(() => _audioKbps = v.toInt())),
-            ],
-            const SizedBox(height: 8),
-            _audioExplanation(),
-          ]),
-          const SizedBox(height: 16),
-          _card(children: [
-            _cardHeader(Icons.folder_outlined, 'خروجی'),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                OutlinedButton(
-                  onPressed: recording
-                      ? null
-                      : () async {
-                          final picked = await engine.pickFolder();
-                          if (picked != null && mounted) {
-                            setState(() => _outputDir = picked);
-                          }
-                        },
-                  style: _secondaryStyle,
-                  child: const Text('انتخاب پوشه…'),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    _outputDir ?? r'C:\Users\mehyad\Videos\SilentRecorder',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: _captionDim,
+          ),
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, viewport) {
+              return SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(32, 16, 32, 24),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                      minHeight: (viewport.maxHeight - 40).clamp(0, 1e6)),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1080),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          cards,
+                          if (_lastFile != null) ...[
+                            const SizedBox(height: 16),
+                            SelectableText(_lastFile!, style: _captionDim),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ],
-            ),
-          ]),
-          if (_lastFile != null) ...[
-            const SizedBox(height: 16),
-            SelectableText(_lastFile!, style: _captionDim),
-          ],
-        ],
-      ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
-
   Widget _settingRow(String label, Widget child) {
     return Row(
       children: [
         SizedBox(
             width: 120,
             child: Text(label,
-                style: const TextStyle(fontWeight: FontWeight.w600))),
+                style: TextStyle(fontSize: 14, color: textDim))),
         Expanded(child: child),
       ],
     );
@@ -1034,9 +1340,10 @@ class _RecorderPageState extends State<RecorderPage> {
       ('1080p', 1920, 1080, 1080),
     ];
     return Container(
+      padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: cardAlt,
-        borderRadius: BorderRadius.circular(4),
+        color: wellFill,
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: strokeColor),
       ),
       child: Row(
@@ -1048,33 +1355,29 @@ class _RecorderPageState extends State<RecorderPage> {
                 button: true,
                 label: q.$1,
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(4),
+                  hoverColor: _quality.$3 == q.$4
+                      ? null
+                      : _palette.tint,
+                  borderRadius: BorderRadius.circular(7),
                   onTap: recording
                       ? null
                       : () => setState(
                           () => _quality = (q.$2, q.$3, q.$4)),
                   child: Container(
-                    height: 36,
+                    height: 32,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(4),
-                      color: _quality.$3 == q.$4 ? cardFill : null,
-                      border: Border(
-                        bottom: BorderSide(
-                            color: _quality.$3 == q.$4
-                                ? accent
-                                : Colors.transparent,
-                            width: 2),
-                      ),
+                      borderRadius: BorderRadius.circular(7),
+                      color: _quality.$3 == q.$4 ? _palette.pillFill : null,
                     ),
                     child: Text(q.$1,
                         style: TextStyle(
-                            fontSize: 14,
+                            fontSize: 13.5,
                             fontWeight: _quality.$3 == q.$4
                                 ? FontWeight.w600
                                 : FontWeight.normal,
                             color: _quality.$3 == q.$4
-                                ? Colors.white
+                                ? _palette.pillText
                                 : textDim)),
                   ),
                 ),
@@ -1084,7 +1387,6 @@ class _RecorderPageState extends State<RecorderPage> {
       ),
     );
   }
-
   Widget _sliderRow(
     String label,
     double value,
@@ -1100,7 +1402,7 @@ class _RecorderPageState extends State<RecorderPage> {
         SizedBox(
             width: 120,
             child: Text(label,
-                style: const TextStyle(fontWeight: FontWeight.w600))),
+                style: TextStyle(fontSize: 14, color: textDim))),
         Expanded(
           child: Slider(
             value: value.clamp(min, max),
@@ -1112,14 +1414,17 @@ class _RecorderPageState extends State<RecorderPage> {
           ),
         ),
         SizedBox(
-            width: 84,
+            width: 96,
             child: Text(fmt(value),
                 style: const TextStyle(
+                    fontSize: 13,
                     fontFeatures: [FontFeature.tabularFigures()]))),
       ],
     );
   }
 
+  /// One audio mode as a selectable tile: the picked tile lifts (elevated
+  /// fill + stronger hairline), the dot stays as the state cue.
   Widget _audioRadio({
     required AudioMode mode,
     required String title,
@@ -1128,123 +1433,161 @@ class _RecorderPageState extends State<RecorderPage> {
     required bool recording,
   }) {
     final picked = _audioMode == mode;
-    final color = available ? Colors.white : textDim;
+    final enabled = available && !recording;
     return Semantics(
       selected: picked,
-      enabled: available && !recording,
+      enabled: enabled,
       label: title,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(4),
-        onTap: (available && !recording) ? () => _setAudioMode(mode) : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 20,
-                height: 20,
-                margin: const EdgeInsets.only(top: 2),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                      color: picked ? accent : textDim, width: 1.5),
-                  color: picked ? accent : Colors.transparent,
+      child: Material(
+        color: picked ? _palette.pillFill : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          hoverColor: picked ? null : _palette.tint,
+          onTap: enabled ? () => _setAudioMode(mode) : null,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                  color: picked ? strokeStrong : Colors.transparent),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 20,
+                  height: 20,
+                  margin: const EdgeInsets.only(top: 2),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                        color: picked ? accent : textDim, width: 1.5),
+                    color: Colors.transparent,
+                  ),
+                  child: picked
+                      ? Center(
+                          child: Icon(Icons.circle, size: 8, color: accent))
+                      : null,
                 ),
-                child: picked
-                    ? const Center(
-                        child: Icon(Icons.circle,
-                            size: 8, color: accentText))
-                    : null,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title,
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight:
-                                picked ? FontWeight.w600 : FontWeight.normal,
-                            color: color)),
-                    const SizedBox(height: 2),
-                    Text(subtitle,
-                        style: TextStyle(color: textDim, height: 1.4)),
-                  ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title,
+                          style: TextStyle(
+                              fontSize: 14,
+                              height: 1.35,
+                              fontWeight: picked
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                              color: available ? null : textDim)),
+                      const SizedBox(height: 2),
+                      Text(subtitle,
+                          style: TextStyle(
+                              color: textDim, fontSize: 13, height: 1.45)),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
-
-  Widget _audioModes(bool recording) {
+  Widget _audioModes(bool recording, {required bool twoColumns}) {
+    final tiles = <Widget>[
+      _audioRadio(
+        mode: AudioMode.app,
+        title: t('audio.app'),
+        subtitle: t('audio.appSub'),
+        available: !_screenMode,
+        recording: recording,
+      ),
+      _audioRadio(
+        mode: AudioMode.cable,
+        title: _cable == null ? t('audio.cableMissing') : t('audio.cable'),
+        subtitle: _cable == null
+            ? t('audio.cableMissingSub')
+            : t('audio.cableSub'),
+        available: !_screenMode && _cable != null,
+        recording: recording,
+      ),
+      _audioRadio(
+        mode: AudioMode.system,
+        title: t('audio.system'),
+        subtitle: t('audio.systemSub'),
+        available: true,
+        recording: recording,
+      ),
+      _audioRadio(
+        mode: AudioMode.none,
+        title: t('audio.none'),
+        subtitle: t('audio.noneSub'),
+        available: true,
+        recording: recording,
+      ),
+    ];
+    if (!twoColumns) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < tiles.length; i++) ...[
+            tiles[i],
+            if (i != tiles.length - 1) const SizedBox(height: 8),
+          ],
+        ],
+      );
+    }
+    // Pair each two tiles in an equal-height row (2x2 grid).
+    Widget pair(Widget a, Widget b) => IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: a),
+              const SizedBox(width: 8),
+              Expanded(child: b),
+            ],
+          ),
+        );
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _audioRadio(
-          mode: AudioMode.app,
-          title: 'فقط همین برنامه',
-          subtitle: 'صدا فقط از برنامهٔ انتخاب‌شده گرفته می‌شود؛ بقیهٔ برنامه‌ها در ضبط نیستند.',
-          available: !_screenMode,
-          recording: recording,
-        ),
-        _audioRadio(
-          mode: AudioMode.cable,
-          title: _cable == null ? 'کابل مجازی (نصب نیست)' : 'کابل مجازی',
-          subtitle: _cable == null
-              ? 'برای این گزینه درایور VB-CABLE باید نصب باشد.'
-              : 'صدای برنامهٔ انتخاب‌شده فقط در فایل ضبط می‌شود و از بلندگو پخش نمی‌شود.',
-          available: !_screenMode && _cable != null,
-          recording: recording,
-        ),
-        _audioRadio(
-          mode: AudioMode.system,
-          title: 'کل سیستم',
-          subtitle: 'صدای همهٔ برنامه‌ها ضبط می‌شود.',
-          available: true,
-          recording: recording,
-        ),
-        _audioRadio(
-          mode: AudioMode.none,
-          title: 'بدون صدا',
-          subtitle: 'فقط تصویر ضبط می‌شود.',
-          available: true,
-          recording: recording,
-        ),
+        pair(tiles[0], tiles[1]),
+        const SizedBox(height: 8),
+        pair(tiles[2], tiles[3]),
       ],
     );
   }
-
-  Widget _audioExplanation() {
+  Widget _audioExplanation(bool recording) {
     if (_screenMode) {
       return _infoBar(Icons.info_outline, accent,
-          'در حالت کل صفحه، تصویر مانیتور اصلی ضبط می‌شود و صدا فقط «کل سیستم» یا «بدون صدا» است؛ صدای یک برنامهٔ جدا در این حالت وجود ندارد. برای صدای فقط یک برنامه، پنجره‌اش را انتخاب کنید.');
+          t('audio.screenInfo'));
     }
     if (_audioMode == AudioMode.cable) {
       final r = _routing;
       final cableName = _cable?.name ?? '';
       final lines = <Widget>[
-        const Text(
-            'حالت کابل. خروجی برنامهٔ انتخاب‌شده خودکار روی کابل مجازی گذاشته می‌شود. فقط همان برنامه بی‌صدا می‌شود؛ بقیهٔ برنامه‌ها روی بلندگو می‌مانند. اگر برنامه در حال پخش باشد، ممکن است صدای فعلی تا شروع پخش بعدی روی بلندگو بماند؛ پخش را متوقف و دوباره شروع کنید. وقتی حالت دیگری را انتخاب کنید یا برنامه را عوض کنید، خروجی قبلی برنامه برمی‌گردد.',
-            style: TextStyle(height: 1.5)),
+        Text(
+            t('audio.cableInfo'),
+            style: TextStyle(height: 1.55)),
         if (cableName.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text('شناسایی شد: $cableName', style: _captionDim),
+          Text('${t('audio.detected')}: $cableName', style: _captionDim),
         ],
         const SizedBox(height: 8),
       ];
       if (r != null && r.kind == 'on_cable') {
         lines.add(_infoBar(Icons.check_circle_outline, okColor,
-            'صدای برنامه روی CABLE Input است. مسیر درست است.'));
+            t('audio.onCable')));
       } else if (r != null && r.kind == 'elsewhere') {
         lines.add(_infoBar(Icons.warning_amber_outlined, warnColor,
-            'صدای برنامه هنوز روی ${r.device} پخش می‌شود. صدایش در ضبط نخواهد بود. خروجی آن باید خودکار روی CABLE Input گذاشته شده باشد؛ اگر برنامه در حال پخش است، دوباره «کابل مجازی» را انتخاب کنید.'));
+            '${t('audio.elsewhereA')}${r.device}${t('audio.elsewhereB')}'));
       } else {
         lines.add(Text(
-            'هنوز صدایی از این برنامه نیامده است. چیزی در آن پخش کنید تا مسیر بررسی شود.',
+            t('audio.noSignal'),
             style: _captionDim));
       }
       return Column(
@@ -1254,50 +1597,49 @@ class _RecorderPageState extends State<RecorderPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text(
-              'صدا فقط از برنامهٔ انتخاب‌شده گرفته می‌شود. بقیهٔ برنامه‌ها در ضبط نیستند.',
-              style: TextStyle(height: 1.5)),
-          const SizedBox(height: 8),
           if (_cable != null)
             _infoBar(Icons.info_outline, accent,
-                'برای بی‌صدا کردن خود برنامه، «کابل مجازی» را انتخاب کنید. بدون آن، ویندوز صدای برنامه را قطع نمی‌کند.')
+                t('audio.appInfo'))
           else ...[
             _infoBar(Icons.warning_amber_outlined, warnColor,
-                'ویندوز بدون دستگاه صدای مجازی نمی‌تواند یک برنامه را از بلندگو قطع کند. درایور VB-CABLE را نصب کنید تا این گزینه را داشته باشید.'),
+                t('audio.noDevice')),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
                 ElevatedButton(
-                  onPressed: _driver.isBusy ? null : _installDriver,
+                  onPressed:
+                      recording || _driver.isBusy ? null : _installDriver,
                   style: _secondaryStyle,
-                  child: const Text('دانلود و نصب خودکار درایور'),
+                  child: Text(t('driver.autoInstall')),
                 ),
                 OutlinedButton(
-                  onPressed: _installManual,
+                  onPressed: recording ? null : _installManual,
                   style: _secondaryStyle,
-                  child: const Text('نصب دستی…'),
+                  child: Text(t('driver.manual')),
                 ),
                 OutlinedButton(
-                  onPressed: () async {
+                  onPressed: recording
+                      ? null
+                      : () async {
                     await _detectCable();
                     if (!mounted) return;
                     setState(() {
                       _message = _cable != null
-                          ? 'کابل مجازی پیدا شد.'
-                          : 'کابل مجازی هنوز پیدا نشد. بعد از نصب درایور ویندوز را ری‌استارت کنید.';
+                          ? t('cable.found')
+                          : t('cable.notFound');
                       _messageOk = _cable != null;
                     });
                   },
                   style: _secondaryStyle,
-                  child: const Text('تشخیص دوباره'),
+                  child: Text(t('cable.detectAgain')),
                 ),
                 TextButton(
                   onPressed: () =>
                       engine.openUrl('https://vb-audio.com/Cable/'),
                   style: _ghostStyle,
-                  child: const Text('صفحهٔ سازنده'),
+                  child: Text(t('vendor.page')),
                 ),
               ],
             ),
@@ -1308,8 +1650,9 @@ class _RecorderPageState extends State<RecorderPage> {
     return const SizedBox.shrink();
   }
 
-  Widget _driverPanel(bool recording) {
-    final missing = _cable == null;
+  /// Download/install progress for the cable driver. The "not installed"
+  /// notice lives in the audio card, where the choice actually needs it.
+  Widget _driverProgress() {
     if (_driver.isBusy) {
       String line;
       double? pct;
@@ -1317,19 +1660,19 @@ class _RecorderPageState extends State<RecorderPage> {
         case 'downloading':
           if (_driver.total > 0) {
             pct = (_driver.received / _driver.total * 100).clamp(0, 100);
-            line = 'در حال دانلود درایور کابل… ${pct.toStringAsFixed(0)}٪';
+            line = '${t('driver.downloading')} ${pct.toStringAsFixed(0)}%';
           } else {
-            line = 'در حال دانلود درایور کابل…';
+            line = t('driver.downloading');
           }
         case 'extracting':
-          line = 'در حال آماده‌سازی فایل‌های درایور…';
+          line = t('driver.extracting');
           pct = 100;
         case 'launching':
-          line = 'در حال باز کردن نصب‌کنندهٔ درایور…';
+          line = t('driver.launching');
           pct = 100;
         case 'waiting':
           line =
-              'نصب‌کنندهٔ درایور باز است. نصب را تمام کنید. پنجرهٔ برنامه می‌تواند باز بماند.';
+              t('driver.waiting');
         default:
           line = '';
       }
@@ -1347,53 +1690,59 @@ class _RecorderPageState extends State<RecorderPage> {
         ),
       );
     }
-    if (missing && !_bannerDismissed) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 16),
-        child: _infoBar(
-          Icons.warning_amber_outlined,
-          warnColor,
-          'درایور کابل مجازی (VB-CABLE) روی این کامپیوتر نصب نیست. بدون آن نمی‌توان یک برنامه را از بلندگو قطع کرد و صدایش را فقط در ضبط آورد.',
-          actions: [
-            ElevatedButton(
-              onPressed: recording ? null : _installDriver,
-              style: _secondaryStyle,
-              child: const Text('دانلود و نصب درایور کابل'),
-            ),
-          ],
-          onClose: () => setState(() => _bannerDismissed = true),
-        ),
-      );
-    }
-    if (missing && _bannerDismissed) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 16),
-        child: _infoBar(
-          Icons.warning_amber_outlined,
-          warnColor,
-          'کابل مجازی نصب نیست.',
-          actions: [
-            OutlinedButton(
-              onPressed: recording ? null : _installDriver,
-              style: _secondaryStyle,
-              child: const Text('دانلود و نصب درایور کابل'),
-            ),
-            TextButton(
-              onPressed: () => engine.openUrl('https://vb-audio.com/Cable/'),
-              style: _ghostStyle,
-              child: const Text('صفحهٔ سازنده'),
-            ),
-          ],
-        ),
-      );
-    }
     return const SizedBox.shrink();
+  }
+
+  Widget _langSwitch() {
+    Widget item(AppLang lang, String label) {
+      final on = _lang == lang;
+      return Semantics(
+        selected: on,
+        button: true,
+        label: label,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: () => _setLang(lang),
+          child: Container(
+            height: 26,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: on ? _palette.pillFill : null,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(label,
+                style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                    color: on ? _palette.pillText : textDim)),
+          ),
+        ),
+      );
+    }
+
+    return Tooltip(
+      message: t('lang.tooltip'),
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: wellFill,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: strokeColor),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          item(AppLang.fa, 'فارسی'),
+          const SizedBox(width: 2),
+          item(AppLang.en, 'English'),
+        ]),
+      ),
+    );
   }
 
   Widget _buildCommandBar() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      decoration: const BoxDecoration(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+      decoration: BoxDecoration(
         color: micaAlt,
         border: Border(top: BorderSide(color: strokeColor)),
       ),
@@ -1401,46 +1750,61 @@ class _RecorderPageState extends State<RecorderPage> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_message != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _infoBar(
-                _messageOk
-                    ? Icons.check_circle_outline
-                    : Icons.error_outline,
-                _messageOk ? okColor : errorColor,
-                _message!,
-                onClose: () => setState(() => _message = null),
-              ),
-            ),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            height: _message == null ? 0 : null,
+            child: _message == null
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _infoBar(
+                      _messageOk
+                          ? Icons.check_circle_outline
+                          : Icons.error_outline,
+                      _messageOk ? okColor : errorColor,
+                      _message!,
+                      onClose: () => setState(() => _message = null),
+                    ),
+                  ),
+          ),
           Row(
             children: [
+              if (_recording) ...[
+                const _StatusDot(recording: true, size: 12),
+                const SizedBox(width: 10),
+              ],
               Text(_fmtTime(_elapsed),
                   style: const TextStyle(
-                      fontSize: 28,
+                      fontSize: 24,
                       fontWeight: FontWeight.w600,
+                      height: 1.3,
                       fontFeatures: [FontFeature.tabularFigures()])),
               if (_recording) ...[
                 const SizedBox(width: 16),
-                Text('$_frames فریم · ${_fmtSize(_size)}',
-                    style: TextStyle(color: textDim, fontSize: 12)),
+                Text('$_frames ${t('frames.unit')} · ${_fmtSize(_size)}',
+                    style: TextStyle(
+                        color: textDim, fontSize: 12, height: 1.35)),
               ],
               const Spacer(),
+              _langSwitch(),
+              const SizedBox(width: 16),
+              const _ShortcutHint(keys: ['Ctrl', 'Enter']),
+              const SizedBox(width: 16),
               Tooltip(
                 message: _recording
-                    ? 'توقف ضبط (Ctrl+Enter)'
-                    : 'شروع ضبط (Ctrl+Enter)',
+                    ? t('record.stopTip')
+                    : t('record.startTip'),
                 child: ElevatedButton.icon(
                   onPressed: _recording
                       ? _stopRecording
                       : (_screenMode || _selectedHwnd != null)
                           ? _startRecording
                           : null, // disabled until the user picks a source
-                  style: _recording ? _stopStyle : _primaryStyle,
-                  icon: Icon(_recording ? Icons.stop : Icons.circle,
-                      size: 14),
-                  label: Text(_recording ? 'توقف ضبط' : 'شروع ضبط'),
-
+                  style: _primaryStyle,
+                  icon: Icon(_recording ? Icons.square : Icons.circle,
+                      size: 12),
+                  label: Text(_recording ? t('record.stop') : t('record.start')),
                 ),
               ),
             ],
@@ -1450,3 +1814,127 @@ class _RecorderPageState extends State<RecorderPage> {
     );
   }
 }
+
+/// Small state dot: steady green when idle, gently pulsing brand pink while
+/// recording (decorative; the state is also spelled out in text).
+class _StatusDot extends StatefulWidget {
+  const _StatusDot({required this.recording, this.size = 10});
+
+  final bool recording;
+  final double size;
+
+  @override
+  State<_StatusDot> createState() => _StatusDotState();
+}
+
+class _StatusDotState extends State<_StatusDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_StatusDot old) {
+    super.didUpdateWidget(old);
+    if (old.recording != widget.recording) _sync();
+  }
+
+  void _sync() {
+    if (widget.recording) {
+      _pulse.repeat(reverse: true);
+    } else {
+      _pulse
+        ..stop()
+        ..value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final base = widget.recording ? palette.accent : palette.ok;
+    if (!widget.recording) {
+      return Icon(Icons.circle, size: widget.size, color: base);
+    }
+    return AnimatedBuilder(
+      animation: _pulse,
+      builder: (context, _) {
+        final t = 0.55 + 0.45 * Curves.easeInOut.transform(_pulse.value);
+        return Icon(Icons.circle,
+            size: widget.size,
+            color: base.withValues(alpha: t.clamp(0.0, 1.0)));
+      },
+    );
+  }
+}
+/// Inline keyboard shortcut hint, Raycast-style keycaps: small hairline
+/// chips with a 5px radius. Always laid out left-to-right so "Ctrl + Enter"
+/// reads correctly inside the RTL page.
+class _ShortcutHint extends StatelessWidget {
+  const _ShortcutHint({required this.keys});
+
+  final List<String> keys;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < keys.length; i++) ...[
+            if (i > 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text('+',
+                    style: TextStyle(color: palette.textFaint, fontSize: 11)),
+              ),
+            _Keycap(keys[i]),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _Keycap extends StatelessWidget {
+  const _Keycap(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Container(
+      height: 22,
+      padding: const EdgeInsets.symmetric(horizontal: 7),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: palette.card,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: palette.hairline),
+      ),
+      child: Text(label,
+          style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+              color: palette.textDim,
+              height: 1.0)),
+    );
+  }
+}
+
