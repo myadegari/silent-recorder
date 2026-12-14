@@ -19,8 +19,9 @@ structural principles from the **Raycast**, **Linear** and **Apple**
 - Two appearances (dark and light) from one system. The app follows the
   Windows app theme (`ThemeMode.system`), and the window title bar follows
   it too. Both modes are calm, dense and tool-like.
-- One accent: brand pink `#FF2D6E`, taken from the logo. It marks the selected source and the
-  record action. Nothing else is colored.
+- One accent: brand pink from the logo, `#D90052` in dark and `#D6005A`
+  in light. Both keep white labels above 5:1. It marks the selected
+  source and the record action. Nothing else is colored.
 - Depth comes from a **surface ladder + hairline borders**, never from drop
   shadows or decorative gradients.
 - Persian-first, RTL layout with the Vazirmatn Soft 1.1.2 typeface.
@@ -40,28 +41,35 @@ Dark (default for the dark Windows theme):
 | `strokeStrong` | `rgba(255,255,255,0.18)` | Hairline where it must read (picked tile) |
 | `textDim` | `#A1A1A6` | Secondary text, labels |
 | `textFaint` | `#6E6E73` | Disabled text, "+" between keycaps |
-| `accent` | `#FF2D6E` | Selection pill, primary action, slider fill |
+| `pillFill` | `#38383C` | Picked segment (with a hairline outline) |
+| `disabledText` | `#8A8A8F` | Disabled label (4.6:1 on the disabled fill) |
+| `focus` | `#D90052` at 32% | Keyboard focus fill/overlay |
+| `focusRing` | `#FF6B98` | 2px keyboard focus ring (white on accent fills) |
+| `accent` | `#D90052` | Selection, primary action, slider fill (white on it 5.16:1) |
 | `okColor` | `#30D158` | Ready state |
 | `warnColor` | `#FFD60A` | Warnings |
-| `errorColor` | `#FF453A` | Errors, recording state |
+| `errorColor` | `#FF453A` | Errors |
 
 Light (same ladder inverted for daylight):
 
 | Token | Light value | Role |
 |---|---|---|
-| `canvas` | `#F2F2F4` | Window canvas |
-| `plane` | `#FAFAFB` | Sidebar plane, command bar |
+| `canvas` | `#ECECEF` | Window canvas (darker than cards so they separate) |
+| `plane` | `#F7F7F9` | Sidebar plane, command bar |
 | `card` | `#FFFFFF` | Card surface |
 | `elevated` | `#EFEFF2` | Secondary button, disabled fill |
-| `well` | `#E8E8EC` | Inset wells |
+| `well` | `#E1E1E6` | Inset wells |
 | `hairline` | `rgba(0,0,0,0.10)` | Hairline borders |
 | `hairlineStrong` | `rgba(0,0,0,0.18)` | Hairline where it must read |
 | `ink` | `#1C1C1E` | Primary text |
 | `textDim` | `#6B6B70` | Secondary text |
-| `textFaint` | `#9B9BA1` | Disabled text |
-| `accent` | `#D6005A` | Selection, record (deeper so white labels stay readable) |
+| `textFaint` | `#9B9BA1` | Icons and hints only, never body text |
+| `disabledText` | `#75757B` | Disabled label (4.0:1 on the disabled fill; reads as inactive, still legible) |
+| `focus` | `#D6005A` at 22% | Keyboard focus fill/overlay |
+| `focusRing` | `#D6005A` | 2px keyboard focus ring (white on accent fills) |
+| `accent` | `#D6005A` | Selection, record (white on it 5.24:1) |
 | `ok` | `#1B7F3B` | Ready state |
-| `warn` | `#8A5A00` | Warnings |
+| `warn` | `#B26A00` | Warnings (warm amber, not olive) |
 | `error` | `#C22A22` | Errors |
 | `tint` | `rgba(0,0,0,0.05)` | Hover and icon-tile fill |
 | `pillFill` | `#FFFFFF` | Picked segment / tile |
@@ -72,8 +80,9 @@ Light (same ladder inverted for daylight):
 Status bars use a 12% tint of the state color, a 45% tint border and a
 colored icon; the text stays default color so it remains readable in both
 appearances. The accent in light mode is deeper (`#D6005A`) so white labels
-on it pass contrast. The dark accent (`#FF2D6E`) is the logo stroke
-(`#F20068`) lifted for the dark canvas.
+on it pass contrast. The dark accent (`#D90052`) is the logo stroke
+(`#F20068`) deepened until white labels pass 5:1; icons on the canvas
+stay above 3:1. Focus uses the accent at 32% (dark) / 22% (light).
 
 ## 3. Typography Rules
 
@@ -81,7 +90,10 @@ on it pass contrast. The dark accent (`#FF2D6E`) is the logo stroke
   are fallbacks for scripts it lacks.
 - Base body size: **14** (`bodyMedium`).
 - Page title: 26 / 600. Card title: 14 / 600. Sidebar title: 15 / 600.
-- Field labels: 14 / 400 in `textDim`. Values: 13 with tabular figures.
+- Field labels: 14 / 400 in `textDim`. Values: 13 / 500 with tabular
+  figures, right-aligned in a 72px column.
+- Sizes used: 11 (keycaps), 12 (captions), 13 (values, notes), 14 (body),
+  15 (sidebar title), 20 (error heading), 24 (timer), 26 (page title).
 - Timer: 24 / 600 with tabular figures. Captions: 12 / 400 at line-height 1.35.
 - Headlines use weight **600**, not 700 (Apple/Linear "quiet headline" rule;
   Persian bold 700 looks heavier than Latin bold).
@@ -96,19 +108,35 @@ on it pass contrast. The dark accent (`#FF2D6E`) is the logo stroke
   - Primary: accent fill, white text; press = 14% white overlay.
   - Secondary: `cardAlt` fill, hairline border, white text.
   - Ghost: text button in `textDim`.
-  - Disabled: `cardFill` fill with `textFaint` text (quiet, not grayed-out loud).
+  - Disabled: `disabledFill` fill with `disabledText` text (quiet, but still
+    readable at 4.5:1).
+  - Focus: a 2px `focusRing` outline drawn above the control (white on an
+    accent fill), plus the soft `focus` tint. Rows, tiles, segments, the
+    language switch, sliders, switches, icon buttons and all buttons use it.
 - **Cards**: `cardFill`, radius **12**, 1px hairline, 20px padding.
   Heading = 24px icon tile (6% white, radius 6) + 14 / 600 label.
 - **Sidebar rows**: radius **12**; selected = accent fill, white text; hover =
   white 6%. Row height stays compact (10×8 padding).
-- **Audio tiles**: 2×2 grid; picked tile = `cardAlt` + `strokeStrong` +
-  accent ring dot; unpicked = transparent with white 4% hover.
+- **Audio tiles**: 2×2 grid; picked tile = `cardAlt` + `strokeStrong`;
+  unpicked = transparent with white 4% hover. The radio itself follows
+  shadcn: 16px ring, 1.5px border (`textDim`, accent when picked), 8px
+  accent dot when picked.
+- **Switch**: shadcn-style, 36×20 track with a 16px white thumb, 150ms
+  slide, off = `sliderTrack`, on = accent, no ripple or Material overlay.
+  The hit area is 42×40 around the 36×20 visual.
 - **Segmented control (quality)**: `wellFill` track, radius 10, 3px inset;
-  selected pill = `pillFill`, radius 7, `pillText` 600.
+  selected pill = `pillFill` + `hairlineStrong` outline, radius 7,
+  `pillText` 600, label 13.
+- **Quiet note**: info icon (`textFaint`) + 13px `textDim` text, no tint or
+  border. Used for help that is always visible, so the accent stays for
+  selection and the primary action.
 - **Slider**: 3px track, 8px thumb.
 - **Hover**: one treatment everywhere, a 5% `tint` overlay (rows, tiles,
   segments, icon buttons).
-- **Keycaps**: 22px high, `cardFill` + hairline, radius 5, 11.5 / 500.
+- **Icons**: Reicon (MIT, 24×24 grid, outline weight) rendered from raw
+  SVG paths with `flutter_svg` and tinted to the local text colour. No
+  Material icon glyphs are used in the UI.
+- **Keycaps**: 22px high, `cardFill` + hairline, radius 5, 11 / 500.
   `Ctrl + Enter` sits left of the record button and is laid out LTR inside
   the RTL page.
 
@@ -120,10 +148,10 @@ on it pass contrast. The dark accent (`#FF2D6E`) is the logo stroke
 - Structure: sidebar (right, RTL first; 320px, 272px below 1000px) → main
   panel → command bar. There is no in-app title bar; the page title lives in
   the main panel.
-- Main panel content is capped at 1080px and centered horizontally.
-- The page header (title, source line, warning, driver progress) stays at
-  the top; the card block is centered in the space that is left, so tall
-  windows do not end in a large empty area.
+- Main panel content is capped at 1080px, centered horizontally, and the
+  whole block (header + cards) is centered vertically in the panel, so tall
+  windows look balanced and the title never floats alone.
+- Column gutter 20, card gap 16, sidebar and main panel top padding 20.
 - The cable driver notice and its actions live in the audio card only, next
   to the choice that needs the cable. No second banner in the header; a user
   who picks "Whole system" or "No audio" sees no cable warning.
@@ -142,7 +170,8 @@ on it pass contrast. The dark accent (`#FF2D6E`) is the logo stroke
 | 2 | `cardAlt` + hairline (picked tile, buttons, selected pill) |
 | 3 | Active accent fill (selected source, record button) |
 
-No drop shadows. No gradients. Focus/press feedback is a soft white overlay.
+No drop shadows. No gradients. Press feedback is a soft white overlay;
+keyboard focus is an accent tint (`focus`).
 
 ## 7. Do's and Don'ts
 
@@ -161,8 +190,8 @@ No drop shadows. No gradients. Focus/press feedback is a soft white overlay.
 - < 1000px window: sidebar narrows to 272px.
 - < 860px main panel: card grid collapses to one column; audio tiles stay
   2×2 down to 360px card content width, then stack.
-- When the cards are taller than the panel, the block starts at the top and
-  scrolls; the header does not scroll.
+- When the content is taller than the panel, the block starts at the top
+  and scrolls as one piece.
 - Controls keep a 36px minimum height; icon-only buttons are 32px with a
   tooltip label.
 
@@ -178,7 +207,27 @@ No drop shadows. No gradients. Focus/press feedback is a soft white overlay.
 - All strings come from one table (`L10n` in `main.dart`), keyed by
   `area.name`. No literal UI text in widgets.
 
-## 10. Agent Prompt Guide
+## 10. Accessibility
+
+- Contrast targets: white on accent ≥ 4.5:1, body and secondary text
+  ≥ 4.5:1, meaningful icons and control edges ≥ 3:1, disabled labels ≥ 4.5:1
+  where they must still be read.
+- Keyboard: every control is reachable by Tab and shows the 2px
+  `focusRing` outline (white on accent fills). Icon-only buttons have
+  tooltips (accessible names).
+- Screen readers: sliders carry the field name as their label and the
+  value through `semanticFormatterCallback`; the mouse switch merges the
+  field name, caption and toggled state; the quality group carries its
+  field name; visible duplicate labels are excluded from semantics. Sidebar
+  rows, audio tiles, quality segments and the language switch expose
+  selected state. The command-bar message and the record status are live
+  regions (the status label changes only on start/stop, never with the
+  timer).
+- Reduced motion: `MediaQuery.disableAnimations` stops the recording pulse
+  ticker (the dot stays steady) and turns the message-bar animation off.
+- Color is never the only cue: state is also spelled out in words.
+
+## 11. Agent Prompt Guide
 
 Quick reference: canvas `#161617`, plane `#1C1C1E`, card `#232325`,
 elevated `#2E2E31`, well `#111112`, hairline `rgba(255,255,255,.10)`,

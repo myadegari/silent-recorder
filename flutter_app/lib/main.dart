@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:reicon_flutter/reicon_flutter.dart';
 
 import 'engine_client.dart';
 
@@ -35,6 +37,9 @@ class AppPalette extends ThemeExtension<AppPalette> {
     required this.pillFill,
     required this.pillText,
     required this.disabledFill,
+    required this.disabledText,
+    required this.focus,
+    required this.focusRing,
     required this.sliderTrack,
     required this.scrollbar,
   });
@@ -57,6 +62,9 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color pillFill;
   final Color pillText;
   final Color disabledFill;
+  final Color disabledText;
+  final Color focus;
+  final Color focusRing;
   final Color sliderTrack;
   final Color scrollbar;
 
@@ -71,16 +79,21 @@ class AppPalette extends ThemeExtension<AppPalette> {
     ink: Color(0xFFF5F5F7),
     textDim: Color(0xFFA1A1A6),
     textFaint: Color(0xFF6E6E73),
-    // Brand pink, sampled from logo.png (stroke #F20068), lifted a little so
-    // icons and labels read on the dark canvas (5.0:1).
-    accent: Color(0xFFFF2D6E),
+    // Brand pink from logo.png, deepened for the dark theme: white labels
+    // on it read 5.16:1 and icons on the canvas stay above 3:1.
+    accent: Color(0xFFD90052),
     ok: Color(0xFF30D158),
     warn: Color(0xFFFFD60A),
     error: Color(0xFFFF453A),
     tint: Color(0x0FFFFFFF),
-    pillFill: Color(0xFF2E2E31),
+    pillFill: Color(0xFF38383C),
     pillText: Color(0xFFFFFFFF),
     disabledFill: Color(0xFF232325),
+    disabledText: Color(0xFF8A8A8F),
+    focus: Color(0x52D90052),
+    // Keyboard ring: readable on every dark surface (6.8 on canvas,
+    // 4.3 on the picked pill, 5.8 on cards). Accent-filled rows use white.
+    focusRing: Color(0xFFFF6B98),
     sliderTrack: Color(0xFF3A3A3D),
     scrollbar: Color(0x29FFFFFF),
   );
@@ -88,11 +101,11 @@ class AppPalette extends ThemeExtension<AppPalette> {
   // Light: parchment canvas, white cards, ink text. The accent is the same
   // brand pink, deepened so white labels on it stay readable (5.2:1).
   static AppPalette light = AppPalette(
-    canvas: Color(0xFFF2F2F4),
-    plane: Color(0xFFFAFAFB),
+    canvas: Color(0xFFECECEF),
+    plane: Color(0xFFF7F7F9),
     card: Color(0xFFFFFFFF),
     elevated: Color(0xFFEFEFF2),
-    well: Color(0xFFE8E8EC),
+    well: Color(0xFFE1E1E6),
     hairline: Color(0x1A000000),
     hairlineStrong: Color(0x2E000000),
     ink: Color(0xFF1C1C1E),
@@ -100,12 +113,15 @@ class AppPalette extends ThemeExtension<AppPalette> {
     textFaint: Color(0xFF9B9BA1),
     accent: Color(0xFFD6005A),
     ok: Color(0xFF1B7F3B),
-    warn: Color(0xFF8A5A00),
+    warn: Color(0xFFB26A00),
     error: Color(0xFFC22A22),
     tint: Color(0x0D000000),
     pillFill: Color(0xFFFFFFFF),
     pillText: Color(0xFF1C1C1E),
     disabledFill: Color(0xFFEFEFF2),
+    disabledText: Color(0xFF75757B),
+    focus: Color(0x38D6005A),
+    focusRing: Color(0xFFD6005A),
     sliderTrack: Color(0xFFD8D8DE),
     scrollbar: Color(0x29000000),
   );
@@ -144,9 +160,15 @@ ThemeData buildTheme(AppPalette p, Brightness brightness) {
       onSurface: p.ink,
     ),
     dividerColor: p.hairline,
+    focusColor: p.focus,
     iconButtonTheme: IconButtonThemeData(
       style: ButtonStyle(
-        overlayColor: WidgetStatePropertyAll(p.tint),
+        overlayColor: WidgetStateProperty.resolveWith((st) =>
+            st.contains(WidgetState.focused) ? p.focus : p.tint),
+        side: WidgetStateProperty.resolveWith((st) => st
+                .contains(WidgetState.focused)
+            ? BorderSide(color: p.focusRing, width: 2)
+            : BorderSide.none),
         shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
             borderRadius: BorderRadius.all(Radius.circular(8)))),
       ),
@@ -219,6 +241,8 @@ class L10n {
     "common.close": ["بستن", "Close"],
     "loading": ["در حال آماده‌سازی…", "Getting ready…"],
     "engine.failed": ["موتور برنامه شروع نشد", "The engine did not start"],
+    "engine.hint": ["فایل sr-engine.exe باید در همان پوشهٔ برنامه باشد. آن را کنار برنامه بگذارید و برنامه را دوباره باز کنید.", "sr-engine.exe must sit in the same folder as the app. Put it next to the app and open the app again."],
+    "engine.retry": ["تلاش دوباره", "Try again"],
     "source.title": ["منبع ضبط", "Recording source"],
     "source.refreshTooltip": ["تازه‌سازی فهرست پنجره‌ها (F5)", "Refresh the window list (F5)"],
     "source.screen": ["کل صفحه", "Entire screen"],
@@ -274,6 +298,8 @@ class L10n {
     "frames.unit": ["فریم", "frames"],
     "record.stop": ["توقف ضبط", "Stop recording"],
     "record.start": ["شروع ضبط", "Start recording"],
+    "status.recording": ["در حال ضبط", "Recording"],
+    "status.idle": ["آماده", "Idle"],
     "record.stopTip": ["توقف ضبط (Ctrl+Enter)", "Stop recording (Ctrl+Enter)"],
     "record.startTip": ["شروع ضبط (Ctrl+Enter)", "Start recording (Ctrl+Enter)"],
     "lang.tooltip": ["زبان برنامه", "App language"],
@@ -328,6 +354,14 @@ class _RecorderPageState extends State<RecorderPage> {
   Color get okColor => _palette.ok;
   Color get warnColor => _palette.warn;
   Color get errorColor => _palette.error;
+
+  /// Button overlay: accent tint on keyboard focus, given colour on press.
+  WidgetStateProperty<Color?> _overlay(Color pressed) =>
+      WidgetStateProperty.resolveWith((st) {
+        if (st.contains(WidgetState.focused)) return _palette.focus;
+        if (st.contains(WidgetState.pressed)) return pressed;
+        return null;
+      });
 
   AppLang _lang = AppLang.fa;
   bool get _rtl => _lang == AppLang.fa;
@@ -421,6 +455,14 @@ class _RecorderPageState extends State<RecorderPage> {
   void initState() {
     super.initState();
     _loadLang();
+    _boot();
+  }
+
+  void _retryBoot() {
+    setState(() {
+      _engineError = null;
+      _loading = true;
+    });
     _boot();
   }
 
@@ -769,15 +811,21 @@ class _RecorderPageState extends State<RecorderPage> {
 
   ButtonStyle get _primaryStyle => ElevatedButton.styleFrom(
         disabledBackgroundColor: _palette.disabledFill,
-        disabledForegroundColor: textFaint,
+        disabledForegroundColor: _palette.disabledText,
         backgroundColor: accent,
         foregroundColor: Colors.white,
-        overlayColor: Colors.white.withValues(alpha: 0.14),
         elevation: 0,
         minimumSize: const Size(88, 36),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      ).copyWith(
+        overlayColor: _overlay(Colors.white.withValues(alpha: 0.16)),
+        // White ring: #FF6B98 would fade into the accent fill.
+        side: WidgetStateProperty.resolveWith((st) => st
+                .contains(WidgetState.focused)
+            ? const BorderSide(color: Colors.white, width: 2)
+            : BorderSide.none),
       );
 
   ButtonStyle get _secondaryStyle => OutlinedButton.styleFrom(
@@ -788,6 +836,12 @@ class _RecorderPageState extends State<RecorderPage> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         textStyle: const TextStyle(fontSize: 14),
+      ).copyWith(
+        overlayColor: _overlay(_palette.ink.withValues(alpha: 0.08)),
+        side: WidgetStateProperty.resolveWith((st) => st
+                .contains(WidgetState.focused)
+            ? BorderSide(color: _palette.focusRing, width: 2)
+            : BorderSide(color: strokeColor)),
       );
 
   ButtonStyle get _ghostStyle => TextButton.styleFrom(
@@ -796,6 +850,12 @@ class _RecorderPageState extends State<RecorderPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         textStyle: const TextStyle(fontSize: 14),
+      ).copyWith(
+        overlayColor: _overlay(_palette.ink.withValues(alpha: 0.08)),
+        side: WidgetStateProperty.resolveWith((st) => st
+                .contains(WidgetState.focused)
+            ? BorderSide(color: _palette.focusRing, width: 2)
+            : BorderSide.none),
       );
   TextStyle get _captionDim =>
       TextStyle(fontSize: 12, color: textDim, height: 1.35);
@@ -817,7 +877,7 @@ class _RecorderPageState extends State<RecorderPage> {
 
   // Card heading: a quiet icon tile (Raycast app-tile idea) plus the
   // section name. Muted so the content stays the loudest layer.
-  Widget _cardHeader(IconData icon, String title) {
+  Widget _cardHeader(String icon, String title) {
     return Row(
       children: [
         Container(
@@ -828,7 +888,7 @@ class _RecorderPageState extends State<RecorderPage> {
             borderRadius: BorderRadius.circular(6),
           ),
           alignment: Alignment.center,
-          child: Icon(icon, size: 14, color: textDim),
+          child: _Reicon(icon, size: 14, color: textDim),
         ),
         const SizedBox(width: 8),
         Text(title,
@@ -839,7 +899,27 @@ class _RecorderPageState extends State<RecorderPage> {
   }
   /// Status strip: translucent tint of the state color, colored icon
   /// and border, normal text. Exactly one bar per region at a time.
-  Widget _infoBar(IconData icon, Color color, String text,
+  /// Quiet inline guidance: no tint, no border. Used for help text that is
+  /// always there, so the accent stays for selection and the primary action.
+  Widget _note(String text) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: _Reicon(Reicon.outline.infoCircle,
+              size: 15, color: textFaint),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(text,
+              style: TextStyle(fontSize: 13, color: textDim, height: 1.5)),
+        ),
+      ],
+    );
+  }
+
+  Widget _infoBar(String icon, Color color, String text,
       {List<Widget> actions = const [], VoidCallback? onClose}) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -851,18 +931,26 @@ class _RecorderPageState extends State<RecorderPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 20, color: color),
+          _Reicon(icon, size: 20, color: color),
           const SizedBox(width: 12),
           Expanded(child: Text(text, style: const TextStyle(height: 1.5))),
           for (final a in actions) ...[const SizedBox(width: 8), a],
           if (onClose != null)
-            IconButton(
-              onPressed: onClose,
-              icon: const Icon(Icons.close, size: 16),
-              color: textDim,
-              tooltip: t('common.close'),
-              constraints: const BoxConstraints(maxWidth: 32, maxHeight: 32),
-              padding: EdgeInsets.zero,
+            // 36px hit target around the unchanged 32px button.
+            SizedBox(
+              width: 36,
+              height: 36,
+              child: IconButton(
+                onPressed: onClose,
+                icon: _Reicon(Reicon.outline.x, size: 16, color: textDim),
+                color: textDim,
+                tooltip: t('common.close'),
+                constraints:
+                    const BoxConstraints(maxWidth: 32, maxHeight: 32),
+                padding: EdgeInsets.zero,
+                style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.padded),
+              ),
             ),
         ],
       ),
@@ -891,12 +979,17 @@ class _RecorderPageState extends State<RecorderPage> {
     if (_engineError != null) {
       return Scaffold(
         body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Padding(
-              padding: const EdgeInsets.all(36),
-              child: _card(children: [
-                Icon(Icons.error_outline, color: errorColor, size: 40),
+          // Scrolls on short windows and lets the card keep its natural
+          // height instead of stretching to the window.
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: _card(children: [
+                _Reicon(Reicon.outline.alertCircle,
+                    size: 40, color: errorColor),
                 const SizedBox(height: 16),
                 Text(t('engine.failed'),
                     style: TextStyle(
@@ -904,11 +997,19 @@ class _RecorderPageState extends State<RecorderPage> {
                 const SizedBox(height: 8),
                 Text(_engineError!, style: TextStyle(color: textDim, height: 1.5)),
                 const SizedBox(height: 12),
-                Text(
-                  'فایل sr-engine.exe باید در همان پوشهٔ برنامه باشد. آن را کنار برنامه بگذارید و برنامه را دوباره باز کنید.',
-                  style: TextStyle(color: textDim, height: 1.5),
+                Text(t('engine.hint'),
+                    style: TextStyle(color: textDim, height: 1.5)),
+                const SizedBox(height: 20),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: ElevatedButton(
+                    onPressed: _retryBoot,
+                    style: _primaryStyle,
+                    child: Text(t('engine.retry')),
+                  ),
                 ),
               ]),
+              ),
             ),
           ),
         ),
@@ -958,7 +1059,7 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   Widget _sourceRow({
-    required IconData icon,
+    required String icon,
     required String title,
     required String subtitle,
     required bool picked,
@@ -970,7 +1071,10 @@ class _RecorderPageState extends State<RecorderPage> {
         selected: picked,
         button: true,
         label: title,
-        child: Material(
+        child: _FocusOutline(
+          radius: 12,
+          onAccent: picked,
+          child: Material(
           color: picked ? accent : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
@@ -988,7 +1092,7 @@ class _RecorderPageState extends State<RecorderPage> {
                       color: picked ? Colors.white24 : Colors.transparent,
                       borderRadius: BorderRadius.circular(7),
                     ),
-                    child: Icon(icon,
+                    child: _Reicon(icon,
                         size: 16, color: picked ? Colors.white : textDim),
                   ),
                   const SizedBox(width: 9),
@@ -1003,7 +1107,7 @@ class _RecorderPageState extends State<RecorderPage> {
                                 fontSize: 14,
                                 height: 1.3,
                                 fontWeight: picked
-                                    ? FontWeight.w700
+                                    ? FontWeight.w600
                                     : FontWeight.normal,
                                 color: picked ? Colors.white : null)),
                         const SizedBox(height: 2),
@@ -1012,13 +1116,14 @@ class _RecorderPageState extends State<RecorderPage> {
                             overflow: TextOverflow.ellipsis,
                             style: _captionDim.copyWith(
                                 color:
-                                    picked ? Colors.white70 : textDim)),
+                                    picked ? Colors.white : textDim)),
                       ],
                     ),
                   ),
                 ],
               ),
             ),
+          ),
           ),
         ),
       ),
@@ -1034,7 +1139,7 @@ class _RecorderPageState extends State<RecorderPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
             child: Row(
               children: [
                 Expanded(
@@ -1044,19 +1149,27 @@ class _RecorderPageState extends State<RecorderPage> {
                           fontWeight: FontWeight.w600,
                           height: 1.35)),
                 ),
-                IconButton(
-                  onPressed: _recording ? null : _refreshWindows,
-                  icon: Icon(Icons.refresh, size: 18, color: textDim),
-                  tooltip: t('source.refreshTooltip'),
-                  constraints:
-                      const BoxConstraints(maxWidth: 32, maxHeight: 32),
-                  padding: EdgeInsets.zero,
+                // 40px hit target; the button itself stays 32px.
+                SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: IconButton(
+                    onPressed: _recording ? null : _refreshWindows,
+                    icon: _Reicon(Reicon.outline.refresh,
+                        size: 18, color: textDim),
+                    tooltip: t('source.refreshTooltip'),
+                    constraints:
+                        const BoxConstraints(maxWidth: 32, maxHeight: 32),
+                    padding: EdgeInsets.zero,
+                    style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.padded),
+                  ),
                 ),
               ],
             ),
           ),
           _sourceRow(
-            icon: Icons.monitor_outlined,
+            icon: Reicon.outline.monitor,
             title: t('source.screen'),
             subtitle: t('source.screenSub'),
             picked: _screenMode,
@@ -1078,7 +1191,7 @@ class _RecorderPageState extends State<RecorderPage> {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.desktop_windows_outlined,
+                        _Reicon(Reicon.outline.desktop,
                             size: 40, color: textDim),
                         const SizedBox(height: 12),
                         Text(t('source.empty'),
@@ -1103,7 +1216,7 @@ class _RecorderPageState extends State<RecorderPage> {
                     itemBuilder: (context, i) {
                       final w = _windows[i];
                       return _sourceRow(
-                        icon: Icons.apps_outlined,
+                        icon: Reicon.outline.grid,
                         title: w.title,
                         subtitle: w.subtitle,
                         picked: !_screenMode && w.hwnd == _selectedHwnd,
@@ -1126,7 +1239,7 @@ class _RecorderPageState extends State<RecorderPage> {
         : (selected == null ? t('source.none') : selected.title);
 
     Widget buildVideoCard() => _card(children: [
-          _cardHeader(Icons.videocam_outlined, t('card.video')),
+          _cardHeader(Reicon.outline.video, t('card.video')),
           const SizedBox(height: 10),
           _settingRow(t('field.quality'), _segmentedQuality(recording)),
           const SizedBox(height: 12),
@@ -1137,37 +1250,63 @@ class _RecorderPageState extends State<RecorderPage> {
           _sliderRow(t('field.videoBitrate'), _videoKbps.toDouble(), 500, 30000, 250,
               (v) => '${v.toInt()} kbps', recording,
               (v) => setState(() => _videoKbps = v.toInt())),
-          const SizedBox(height: 12),
+          // 4 + 8px of the taller hit box keeps the switch and label at the
+          // same height as before, while the tap area grows to 40px.
+          const SizedBox(height: 4),
           Row(
             children: [
-              SizedBox(
-                  width: 120,
-                  child: Text(t('field.mouse'),
-                      style: TextStyle(fontSize: 14, color: textDim))),
+              // The visible label is hidden from semantics; the switch
+              // carries the field name, so it is read once and only once.
+              ExcludeSemantics(
+                child: SizedBox(
+                    width: 120,
+                    child: Text(t('field.mouse'),
+                        style: TextStyle(fontSize: 14, color: textDim))),
+              ),
               // Scaled down to sit with the 36px controls instead of the
               // chunky 52x32 Material default.
-              SizedBox(
-                width: 42,
-                height: 24,
-                child: FittedBox(
-                  fit: BoxFit.fill,
-                  child: Switch(
-                    value: _drawMouse,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onChanged: recording
-                        ? null
-                        : (v) => setState(() => _drawMouse = v),
-                  ),
+              MergeSemantics(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 42x40 hit area around a 36x20 shadcn-style switch.
+                    SizedBox(
+                      width: 42,
+                      height: 40,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        excludeFromSemantics: true,
+                        onTap: recording
+                            ? null
+                            : () => setState(() => _drawMouse = !_drawMouse),
+                        child: Center(
+                          child: _FocusOutline(
+                            radius: 10,
+                            child: Semantics(
+                              label: t('field.mouse'),
+                              child: _Switch(
+                                value: _drawMouse,
+                                onChanged: recording
+                                    ? null
+                                    : (v) =>
+                                        setState(() => _drawMouse = v),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(t('mouse.capture')),
+                  ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Text(t('mouse.capture')),
             ],
           ),
         ]);
 
     Widget buildAudioCard({required bool twoTileColumns}) => _card(children: [
-          _cardHeader(Icons.volume_up_outlined, t('card.audio')),
+          _cardHeader(Reicon.outline.volumeUp, t('card.audio')),
           const SizedBox(height: 10),
           _audioModes(recording, twoColumns: twoTileColumns),
           if (_audioMode != AudioMode.none) ...[
@@ -1181,7 +1320,7 @@ class _RecorderPageState extends State<RecorderPage> {
         ]);
 
     Widget buildOutputCard() => _card(children: [
-          _cardHeader(Icons.folder_outlined, t('card.output')),
+          _cardHeader(Reicon.outline.folder, t('card.output')),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -1210,37 +1349,35 @@ class _RecorderPageState extends State<RecorderPage> {
           ),
         ]);
 
-    // Page header stays at the top. The card block is capped at 1080 and
-    // centered in the space that is left, so tall windows stay balanced
-    // instead of leaving a large empty area under the cards.
+    // Content column: capped at 1080 and centered as one block (header +
+    // cards), so tall windows look balanced and the title never floats alone.
     final header = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(t('page.title'),
             style: TextStyle(
                 fontSize: 26, fontWeight: FontWeight.w600, height: 1.3)),
-        const SizedBox(height: 4),
-        if (_screenMode || selected != null) ...[
+        const SizedBox(height: 6),
+        if (_screenMode || selected != null)
           Text('${t('source.selected')}: $sourceLine',
               style: TextStyle(fontSize: 13, color: textDim, height: 1.45)),
-          const SizedBox(height: 16),
-        ],
         if (!_screenMode && selected == null)
-          _infoBar(Icons.warning_amber_outlined, warnColor,
+          _infoBar(Reicon.outline.alertTriangle, warnColor,
               t('page.noSource')),
-        const SizedBox(height: 8),
-        _driverProgress(),
+        if (_driver.isBusy) ...[
+          const SizedBox(height: 8),
+          _driverProgress(),
+        ],
       ],
     );
 
     final cards = LayoutBuilder(
       builder: (context, c) {
         // Card grid: two columns when there is room, one on narrow
-        // windows. Preview + output share a column and audio sits in
-        // the other, so each card keeps its natural height (no dead
-        // space inside a card) and the bottoms stay close.
+        // windows. Video + output share a column and audio sits in the
+        // other, so each card keeps its natural height.
         final grid = c.maxWidth >= 860;
-        final cardWidth = grid ? (c.maxWidth - 16) / 2 : c.maxWidth;
+        final cardWidth = grid ? (c.maxWidth - 20) / 2 : c.maxWidth;
         final twoTileColumns = (cardWidth - 40) >= 360;
         final videoCard = buildVideoCard();
         final audioCard = buildAudioCard(twoTileColumns: twoTileColumns);
@@ -1270,65 +1407,59 @@ class _RecorderPageState extends State<RecorderPage> {
                 ],
               ),
             ),
-            const SizedBox(width: 16),
+            const SizedBox(width: 20),
             Expanded(child: audioCard),
           ],
         );
       },
     );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(32, 24, 32, 0),
+    return LayoutBuilder(builder: (context, viewport) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(32, 20, 32, 20),
+        child: ConstrainedBox(
+          constraints:
+              BoxConstraints(minHeight: (viewport.maxHeight - 48).clamp(0, 1e6)),
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 1080),
-              child: header,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  header,
+                  const SizedBox(height: 20),
+                  cards,
+                  if (_lastFile != null) ...[
+                    const SizedBox(height: 16),
+                    SelectableText(_lastFile!, style: _captionDim),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, viewport) {
-              return SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(32, 16, 32, 24),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                      minHeight: (viewport.maxHeight - 40).clamp(0, 1e6)),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1080),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          cards,
-                          if (_lastFile != null) ...[
-                            const SizedBox(height: 16),
-                            SelectableText(_lastFile!, style: _captionDim),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
+      );
+    });
   }
   Widget _settingRow(String label, Widget child) {
     return Row(
       children: [
-        SizedBox(
-            width: 120,
-            child: Text(label,
-                style: TextStyle(fontSize: 14, color: textDim))),
-        Expanded(child: child),
+        ExcludeSemantics(
+          child: SizedBox(
+              width: 120,
+              child: Text(label,
+                  style: TextStyle(fontSize: 14, color: textDim))),
+        ),
+        // The visible label is the accessible name of the control group.
+        Expanded(
+          child: Semantics(
+            label: label,
+            container: true,
+            explicitChildNodes: true,
+            child: child,
+          ),
+        ),
       ],
     );
   }
@@ -1363,22 +1494,29 @@ class _RecorderPageState extends State<RecorderPage> {
                       ? null
                       : () => setState(
                           () => _quality = (q.$2, q.$3, q.$4)),
-                  child: Container(
-                    height: 32,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(7),
-                      color: _quality.$3 == q.$4 ? _palette.pillFill : null,
-                    ),
-                    child: Text(q.$1,
-                        style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: _quality.$3 == q.$4
-                                ? FontWeight.w600
-                                : FontWeight.normal,
+                  child: _FocusOutline(
+                    radius: 7,
+                    child: Container(
+                      height: 32,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(7),
+                        color: _quality.$3 == q.$4 ? _palette.pillFill : null,
+                        border: Border.all(
                             color: _quality.$3 == q.$4
-                                ? _palette.pillText
-                                : textDim)),
+                                ? _palette.hairlineStrong
+                                : Colors.transparent),
+                      ),
+                      child: Text(q.$1,
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: _quality.$3 == q.$4
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                              color: _quality.$3 == q.$4
+                                  ? _palette.pillText
+                                  : textDim)),
+                    ),
                   ),
                 ),
               ),
@@ -1399,26 +1537,41 @@ class _RecorderPageState extends State<RecorderPage> {
   ) {
     return Row(
       children: [
-        SizedBox(
-            width: 120,
-            child: Text(label,
-                style: TextStyle(fontSize: 14, color: textDim))),
+        // Visual text is hidden from semantics: the slider itself carries
+        // the field name as its label and the value as formatted text.
+        ExcludeSemantics(
+          child: SizedBox(
+              width: 120,
+              child: Text(label,
+                  style: TextStyle(fontSize: 14, color: textDim))),
+        ),
         Expanded(
-          child: Slider(
-            value: value.clamp(min, max),
-            min: min,
-            max: max,
-            divisions: ((max - min) / divisionsStep).round(),
-            label: fmt(value),
-            onChanged: enabled ? null : onChanged,
+          child: Semantics(
+            label: label,
+            child: _FocusOutline(
+              radius: 16,
+              child: Slider(
+                value: value.clamp(min, max),
+                min: min,
+                max: max,
+                divisions: ((max - min) / divisionsStep).round(),
+                label: fmt(value),
+                semanticFormatterCallback: fmt,
+                onChanged: enabled ? null : onChanged,
+              ),
+            ),
           ),
         ),
-        SizedBox(
-            width: 96,
-            child: Text(fmt(value),
-                style: const TextStyle(
-                    fontSize: 13,
-                    fontFeatures: [FontFeature.tabularFigures()]))),
+        ExcludeSemantics(
+          child: SizedBox(
+              width: 72,
+              child: Text(fmt(value),
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: [FontFeature.tabularFigures()]))),
+        ),
       ],
     );
   }
@@ -1438,7 +1591,9 @@ class _RecorderPageState extends State<RecorderPage> {
       selected: picked,
       enabled: enabled,
       label: title,
-      child: Material(
+      child: _FocusOutline(
+        radius: 10,
+        child: Material(
         color: picked ? _palette.pillFill : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
         child: InkWell(
@@ -1455,19 +1610,25 @@ class _RecorderPageState extends State<RecorderPage> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // shadcn radio: 16px ring, 1.5px border, 8px dot.
                 Container(
-                  width: 20,
-                  height: 20,
-                  margin: const EdgeInsets.only(top: 2),
+                  width: 16,
+                  height: 16,
+                  margin: const EdgeInsets.only(top: 3),
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     border: Border.all(
                         color: picked ? accent : textDim, width: 1.5),
-                    color: Colors.transparent,
                   ),
                   child: picked
                       ? Center(
-                          child: Icon(Icons.circle, size: 8, color: accent))
+                          child: Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                                shape: BoxShape.circle, color: accent),
+                          ),
+                        )
                       : null,
                 ),
                 const SizedBox(width: 12),
@@ -1493,6 +1654,7 @@ class _RecorderPageState extends State<RecorderPage> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );
@@ -1563,8 +1725,7 @@ class _RecorderPageState extends State<RecorderPage> {
   }
   Widget _audioExplanation(bool recording) {
     if (_screenMode) {
-      return _infoBar(Icons.info_outline, accent,
-          t('audio.screenInfo'));
+      return _note(t('audio.screenInfo'));
     }
     if (_audioMode == AudioMode.cable) {
       final r = _routing;
@@ -1580,10 +1741,10 @@ class _RecorderPageState extends State<RecorderPage> {
         const SizedBox(height: 8),
       ];
       if (r != null && r.kind == 'on_cable') {
-        lines.add(_infoBar(Icons.check_circle_outline, okColor,
+        lines.add(_infoBar(Reicon.outline.checkCircle, okColor,
             t('audio.onCable')));
       } else if (r != null && r.kind == 'elsewhere') {
-        lines.add(_infoBar(Icons.warning_amber_outlined, warnColor,
+        lines.add(_infoBar(Reicon.outline.alertTriangle, warnColor,
             '${t('audio.elsewhereA')}${r.device}${t('audio.elsewhereB')}'));
       } else {
         lines.add(Text(
@@ -1598,10 +1759,9 @@ class _RecorderPageState extends State<RecorderPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (_cable != null)
-            _infoBar(Icons.info_outline, accent,
-                t('audio.appInfo'))
+            _note(t('audio.appInfo'))
           else ...[
-            _infoBar(Icons.warning_amber_outlined, warnColor,
+            _infoBar(Reicon.outline.alertTriangle, warnColor,
                 t('audio.noDevice')),
             const SizedBox(height: 12),
             Wrap(
@@ -1681,7 +1841,7 @@ class _RecorderPageState extends State<RecorderPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _infoBar(Icons.downloading_outlined, accent, line),
+            _infoBar(Reicon.outline.download, accent, line),
             if (pct != null) ...[
               const SizedBox(height: 8),
               LinearProgressIndicator(value: pct / 100),
@@ -1700,22 +1860,25 @@ class _RecorderPageState extends State<RecorderPage> {
         selected: on,
         button: true,
         label: label,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(6),
-          onTap: () => _setLang(lang),
-          child: Container(
-            height: 26,
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: on ? _palette.pillFill : null,
-              borderRadius: BorderRadius.circular(6),
+        child: _FocusOutline(
+          radius: 6,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => _setLang(lang),
+            child: Container(
+              height: 26,
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: on ? _palette.pillFill : null,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(label,
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                      color: on ? _palette.pillText : textDim)),
             ),
-            child: Text(label,
-                style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: on ? FontWeight.w600 : FontWeight.w400,
-                    color: on ? _palette.pillText : textDim)),
           ),
         ),
       );
@@ -1740,6 +1903,8 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   Widget _buildCommandBar() {
+    final quietMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
       decoration: BoxDecoration(
@@ -1751,41 +1916,61 @@ class _RecorderPageState extends State<RecorderPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
+            duration: quietMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 220),
             curve: Curves.easeOutCubic,
             height: _message == null ? 0 : null,
             child: _message == null
                 ? const SizedBox.shrink()
                 : Padding(
                     padding: const EdgeInsets.only(bottom: 12),
-                    child: _infoBar(
-                      _messageOk
-                          ? Icons.check_circle_outline
-                          : Icons.error_outline,
-                      _messageOk ? okColor : errorColor,
-                      _message!,
-                      onClose: () => setState(() => _message = null),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: _infoBar(
+                        _messageOk
+                            ? Reicon.outline.checkCircle
+                            : Reicon.outline.alertCircle,
+                        _messageOk ? okColor : errorColor,
+                        _message!,
+                        onClose: () => setState(() => _message = null),
+                      ),
                     ),
                   ),
           ),
           Row(
             children: [
-              if (_recording) ...[
-                const _StatusDot(recording: true, size: 12),
-                const SizedBox(width: 10),
-              ],
-              Text(_fmtTime(_elapsed),
-                  style: const TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
-                      fontFeatures: [FontFeature.tabularFigures()])),
-              if (_recording) ...[
-                const SizedBox(width: 16),
-                Text('$_frames ${t('frames.unit')} · ${_fmtSize(_size)}',
-                    style: TextStyle(
-                        color: textDim, fontSize: 12, height: 1.35)),
-              ],
+              // Live status for screen readers. The label changes only when
+              // recording starts or stops, never with the timer.
+              Semantics(
+                liveRegion: true,
+                container: true,
+                label: _recording ? t('status.recording') : t('status.idle'),
+                child: ExcludeSemantics(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_recording) ...[
+                        const _StatusDot(recording: true, size: 12),
+                        const SizedBox(width: 10),
+                      ],
+                      Text(_fmtTime(_elapsed),
+                          style: const TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
+                              fontFeatures: [FontFeature.tabularFigures()])),
+                      if (_recording) ...[
+                        const SizedBox(width: 16),
+                        Text(
+                            '$_frames ${t('frames.unit')} · ${_fmtSize(_size)}',
+                            style: TextStyle(
+                                color: textDim, fontSize: 12, height: 1.35)),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
               const Spacer(),
               _langSwitch(),
               const SizedBox(width: 16),
@@ -1802,14 +1987,142 @@ class _RecorderPageState extends State<RecorderPage> {
                           ? _startRecording
                           : null, // disabled until the user picks a source
                   style: _primaryStyle,
-                  icon: Icon(_recording ? Icons.square : Icons.circle,
-                      size: 12),
+                  icon: _recording
+                      ? _Reicon(Reicon.outline.stop,
+                          size: 12, color: Colors.white)
+                      : Container(
+                          width: 10,
+                          height: 10,
+                          decoration: const BoxDecoration(
+                              shape: BoxShape.circle, color: Colors.white),
+                        ),
                   label: Text(_recording ? t('record.stop') : t('record.start')),
                 ),
               ),
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// One Reicon icon (24x24 grid), tinted to the given colour. The SVG is
+/// built from the package's raw path data, so no asset files are needed.
+class _Reicon extends StatelessWidget {
+  const _Reicon(this.path, {this.size = 18, this.color});
+
+  final String path;
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final tint =
+        color ?? DefaultTextStyle.of(context).style.color ?? context.palette.ink;
+    final hex =
+        '#${(tint.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
+    final svg = reiconSvg(path, size: size.round())
+        .replaceAll('currentColor', hex);
+    return SvgPicture.string(svg, width: size, height: size);
+  }
+}
+
+/// shadcn-style switch: a 36x20 track with a 16px thumb that slides 150ms.
+/// No ripple and no Material overlay; the focus ring comes from the caller.
+class _Switch extends StatelessWidget {
+  const _Switch({required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final enabled = onChanged != null;
+    final quiet = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final duration = quiet ? Duration.zero : const Duration(milliseconds: 150);
+    return Semantics(
+      toggled: value,
+      enabled: enabled,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? () => onChanged!(!value) : null,
+        child: AnimatedContainer(
+          duration: duration,
+          curve: Curves.easeOut,
+          width: 36,
+          height: 20,
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            color: value ? palette.accent : palette.sliderTrack,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: AnimatedAlign(
+            duration: duration,
+            curve: Curves.easeOut,
+            alignment: value
+                ? AlignmentDirectional.centerEnd
+                : AlignmentDirectional.centerStart,
+            child: Container(
+              width: 16,
+              height: 16,
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Keyboard focus ring: a 2px outline drawn above the child whenever the
+/// control (or a control inside it) holds focus. Pointer presses keep their
+/// hover and press fill; keyboard users get a clear ring on every surface,
+/// including accent-filled rows where a tint would vanish. `onAccent` swaps
+/// the ring to white because the pink ring fades into the accent fill.
+class _FocusOutline extends StatefulWidget {
+  const _FocusOutline({
+    required this.child,
+    this.radius = 12,
+    this.onAccent = false,
+  });
+
+  final Widget child;
+  final double radius;
+  final bool onAccent;
+
+  @override
+  State<_FocusOutline> createState() => _FocusOutlineState();
+}
+
+class _FocusOutlineState extends State<_FocusOutline> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ring =
+        widget.onAccent ? Colors.white : context.palette.focusRing;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      includeSemantics: false,
+      onFocusChange: (f) {
+        if (f != _focused) setState(() => _focused = f);
+      },
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(widget.radius),
+          border: Border.all(
+            color: _focused ? ring : Colors.transparent,
+            width: 2,
+          ),
+        ),
+        child: widget.child,
       ),
     );
   }
@@ -1833,11 +2146,17 @@ class _StatusDotState extends State<_StatusDot>
     vsync: this,
     duration: const Duration(milliseconds: 1100),
   );
+  bool _quiet = false;
 
   @override
-  void initState() {
-    super.initState();
-    _sync();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final quiet =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (quiet != _quiet) {
+      _quiet = quiet;
+      _sync();
+    }
   }
 
   @override
@@ -1846,9 +2165,11 @@ class _StatusDotState extends State<_StatusDot>
     if (old.recording != widget.recording) _sync();
   }
 
+  /// Runs the pulse only while recording AND motion is allowed. Under
+  /// reduced motion the ticker stops, so no frames are scheduled at all.
   void _sync() {
-    if (widget.recording) {
-      _pulse.repeat(reverse: true);
+    if (widget.recording && !_quiet) {
+      if (!_pulse.isAnimating) _pulse.repeat(reverse: true);
     } else {
       _pulse
         ..stop()
@@ -1866,16 +2187,20 @@ class _StatusDotState extends State<_StatusDot>
   Widget build(BuildContext context) {
     final palette = context.palette;
     final base = widget.recording ? palette.accent : palette.ok;
-    if (!widget.recording) {
-      return Icon(Icons.circle, size: widget.size, color: base);
-    }
+    Widget dot(double opacity) => Container(
+          width: widget.size,
+          height: widget.size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: base.withValues(alpha: opacity),
+          ),
+        );
+    if (!widget.recording || _quiet) return dot(1);
     return AnimatedBuilder(
       animation: _pulse,
       builder: (context, _) {
         final t = 0.55 + 0.45 * Curves.easeInOut.transform(_pulse.value);
-        return Icon(Icons.circle,
-            size: widget.size,
-            color: base.withValues(alpha: t.clamp(0.0, 1.0)));
+        return dot(t.clamp(0.0, 1.0));
       },
     );
   }
@@ -1930,7 +2255,7 @@ class _Keycap extends StatelessWidget {
       ),
       child: Text(label,
           style: TextStyle(
-              fontSize: 11.5,
+              fontSize: 11,
               fontWeight: FontWeight.w500,
               color: palette.textDim,
               height: 1.0)),
