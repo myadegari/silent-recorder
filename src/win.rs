@@ -15,6 +15,25 @@ use windows::Win32::System::Com::*;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Process image names of shell / terminal utilities. Their windows are
+/// never offered as record targets and the engine refuses them, so a
+/// recording can never start on a shell by mistake.
+pub const SHELL_UTILITY_PROCESSES: &[&str] = &[
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "windowsterminal.exe",
+    "conhost.exe",
+    "consent.exe",
+    "explorer.exe",
+];
+
+/// True when `process_name` is a shell / terminal utility.
+pub fn is_shell_utility(process_name: &str) -> bool {
+    let lower = process_name.to_lowercase();
+    SHELL_UTILITY_PROCESSES.iter().any(|n| n.eq_ignore_ascii_case(&lower))
+}
+
 /// One top-level window that can be recorded.
 #[derive(Debug, Clone)]
 pub struct WindowInfo {
@@ -76,6 +95,10 @@ pub fn list_windows() -> Vec<WindowInfo> {
             if cloak != 0 {
                 return TRUE;
             }
+            let name = process_name(pid);
+            if is_shell_utility(&name) {
+                return TRUE;
+            }
             let mut buf = vec![0u16; len as usize + 1];
             let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
             if copied <= 0 {
@@ -98,7 +121,7 @@ pub fn list_windows() -> Vec<WindowInfo> {
                 hwnd: hwnd.0 as isize,
                 title,
                 pid,
-                process_name: process_name(pid),
+                process_name: name,
                 x,
                 y,
                 width: w,
@@ -123,6 +146,16 @@ pub fn list_windows() -> Vec<WindowInfo> {
 /// Fresh info for the visible window owned by `pid`, if any.
 pub fn window_for_pid(pid: u32) -> Option<WindowInfo> {
     list_windows().into_iter().find(|w| w.pid == pid)
+}
+
+/// Fresh info for one exact window handle, if that window is still open.
+/// Selection is by hwnd, not only pid: an app with several windows (or a
+/// restarted target) must record the window the user picked.
+pub fn window_for_hwnd(hwnd: isize) -> Option<WindowInfo> {
+    if hwnd == 0 {
+        return None;
+    }
+    list_windows().into_iter().find(|w| w.hwnd == hwnd)
 }
 
 /// Primary screen size in pixels (0,0 when it cannot be read).
@@ -401,6 +434,76 @@ pub fn find_driver_pack() -> Option<std::path::PathBuf> {
 /// GetDefaultAudioEndpoint, so a persisted per-app route applies to it.
 /// Used by `--beep-default` to prove cable routing with a real stream.
 #[cfg(windows)]
+/// Test helper: play one sine tone through the default endpoint, with a
+/// chosen frequency. Returns when `seconds` have played.
+pub fn play_tone_to_default_with_freq(seconds: f32, freq: f32) -> std::result::Result<(), String> {
+    play_tone_impl(seconds, freq, None, true)
+}
+
+#[cfg(windows)]
+fn play_tone_impl(seconds: f32, freq: f32, device_id: Option<&str>, announce: bool) -> std::result::Result<(), String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let device = match device_id {
+            Some(id) => {
+                use windows::core::HSTRING;
+                enumerator.GetDevice(&HSTRING::from(id)).map_err(|e| e.to_string())?
+            }
+            None => enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).map_err(|e| e.to_string())?,
+        };
+        if announce {
+            if let Some(info) = device_info(&device) {
+                println!("DEFAULT {}", info.name);
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+        }
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        let mix = client.GetMixFormat().map_err(|e| e.to_string())?;
+        let wf = *mix;
+        let block = wf.nBlockAlign as usize;
+        if block == 0 { return Err("bad mix format".into()); }
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 3_000_000, 0, mix, None).map_err(|e| format!("cannot open device: {e}"))?;
+        let render: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
+        let frames = client.GetBufferSize().map_err(|e| e.to_string())?;
+        client.Start().map_err(|e| e.to_string())?;
+        println!("TONE_READY freq={freq}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let channels = wf.nChannels.max(1) as usize;
+        let rate = wf.nSamplesPerSec.max(8000) as f32;
+        let is_float = wf.wBitsPerSample == 32;
+        let sample = block / channels;
+        let mut phase = 0f32;
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs_f32() < seconds {
+            let padding = client.GetCurrentPadding().unwrap_or(0);
+            let avail = frames.saturating_sub(padding);
+            if avail == 0 { std::thread::sleep(std::time::Duration::from_millis(5)); continue; }
+            let ptr = render.GetBuffer(avail).map_err(|e| e.to_string())?;
+            let bytes = std::slice::from_raw_parts_mut(ptr, avail as usize * block);
+            for f in 0..avail as usize {
+                let value = phase.sin() * 0.45;
+                phase += 2.0 * std::f32::consts::PI * freq / rate;
+                if phase > 2.0 * std::f32::consts::PI { phase -= 2.0 * std::f32::consts::PI; }
+                for c in 0..channels {
+                    let off = f * block + c * sample;
+                    if is_float { bytes[off..off+4].copy_from_slice(&value.to_le_bytes()); }
+                    else { let v = (value * 32767.0) as i16; bytes[off..off+2].copy_from_slice(&v.to_le_bytes()); }
+                }
+            }
+            render.ReleaseBuffer(avail, 0).map_err(|e| e.to_string())?;
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        let _ = client.Stop();
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn play_tone_to_default_with_freq(_seconds: f32, _freq: f32) -> std::result::Result<(), String> {
+    Err("not supported on this system".into())
+}
+
 pub fn play_tone_to_default(seconds: f32) -> std::result::Result<(), String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -960,6 +1063,25 @@ pub fn process_pids_with_same_name(pid: u32) -> Vec<u32> {
     #[cfg(not(windows))]
     {
         vec![pid]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_shell_utility;
+
+    #[test]
+    fn shell_utilities_are_blocked() {
+        for name in ["cmd.exe", "PowerShell.EXE", "pwsh.exe", "WindowsTerminal.exe", "conhost.exe"] {
+            assert!(is_shell_utility(name), "{name} should be blocked");
+        }
+    }
+
+    #[test]
+    fn normal_apps_are_not_blocked() {
+        for name in ["notepad.exe", "Code.exe", "chrome.exe", ""] {
+            assert!(!is_shell_utility(name), "{name} should be offered");
+        }
     }
 }
 

@@ -2,22 +2,14 @@
 name = "silent-recorder"
 version = "0.2.0"
 edition = "2021"
-description = "Window recorder with per-app audio isolation (Flutter UI + Rust engine)"
-
-[[bin]]
-name = "silent-recorder"
-path = "src/main.rs"
+description = "Rust engine for Silent Recorder (Flutter UI, window/screen WGC capture, per-app audio)"
 
 [[bin]]
 name = "sr-engine"
 path = "src/engine.rs"
 
 [dependencies]
-eframe = "0.31"
 rfd = "0.15"
-arabic = "0.2"
-unicode-bidi = "0.3"
-image = { version = "0.25", default-features = false, features = ["png"] }
 capture-system-or-process-audio = "1"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }

@@ -46,10 +46,22 @@ dependencies:
 # The following section is specific to Flutter packages.
 flutter:
 
-  assets:
-    - assets/fonts/seguivar.ttf
-
+  # Vazirmatn Soft 1.1.2 (OFL 1.1) from
+  # https://github.com/truthofmatthew/vazirmatn-soft (see
+  # assets/fonts/VazirmatnSoft-OFL.txt). The app is Persian-first, so
+  # this family is the default everywhere; Segoe UI stays only as a
+  # fallback for scripts the font does not cover.
   fonts:
+    - family: VazirmatnSoft
+      fonts:
+        - asset: assets/fonts/VazirmatnSoft-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/VazirmatnSoft-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/VazirmatnSoft-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/VazirmatnSoft-Bold.ttf
+          weight: 700
     - family: SegoeUI
       fonts:
         - asset: assets/fonts/seguivar.ttf

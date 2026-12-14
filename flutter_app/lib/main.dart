@@ -39,8 +39,10 @@ class SilentRecorderApp extends StatelessWidget {
           surface: cardFill,
           error: recordRed,
         ),
-        fontFamily: 'SegoeUI',
-        fontFamilyFallback: const ['Tahoma'],
+        // Vazirmatn Soft (Persian-first UI). Segoe UI is only a
+        // fallback for glyphs it lacks; Tahoma stays last for safety.
+        fontFamily: 'VazirmatnSoft',
+        fontFamilyFallback: const ['SegoeUI', 'Tahoma'],
         sliderTheme: const SliderThemeData(
           activeTrackColor: accent,
           inactiveTrackColor: strokeColor,
@@ -73,7 +75,7 @@ class SilentRecorderApp extends StatelessWidget {
         ),
         progressIndicatorTheme:
             const ProgressIndicatorThemeData(color: accent),
-        textTheme: const TextTheme(bodyMedium: TextStyle(fontSize: 14)),
+        textTheme: const TextTheme(bodyMedium: TextStyle(fontSize: 14.5)),
       ),
       home: const RecorderPage(),
     );
@@ -94,7 +96,19 @@ class _RecorderPageState extends State<RecorderPage> {
   final _routeTimer = Timer.periodic(const Duration(seconds: 2), (_) {});
 
   List<WindowInfo> _windows = [];
-  int? _selectedPid;
+  int? _selectedHwnd;
+
+  /// Pid of the picked window (for audio/routing). Selection itself
+  /// is by hwnd: several windows can share one pid, and a restarted
+  /// app gets a new pid, so the handle is the stable identity.
+  int? get _selectedPid {
+    final h = _selectedHwnd;
+    if (h == null) return null;
+    for (final w in _windows) {
+      if (w.hwnd == h) return w.pid;
+    }
+    return null;
+  }
   bool _screenMode = false;
   bool _loading = true;
   String? _engineError;
@@ -208,9 +222,11 @@ class _RecorderPageState extends State<RecorderPage> {
       if (!mounted) return;
       setState(() {
         _windows = list;
-        if (_selectedPid == null ||
-            !list.any((w) => w.pid == _selectedPid)) {
-          _selectedPid = list.isEmpty ? null : list.first.pid;
+        // No silent default: only keep the pick if that window is still
+        // there. The user chooses a window (or screen) explicitly.
+        if (_selectedHwnd != null &&
+            !list.any((w) => w.hwnd == _selectedHwnd)) {
+          _selectedHwnd = null;
         }
       });
     } catch (_) {}
@@ -245,7 +261,7 @@ class _RecorderPageState extends State<RecorderPage> {
     final wasRouted = _routed;
     if (wasRouted) await _unroute(silent: true);
     setState(() {
-      _selectedPid = w.pid;
+      _selectedHwnd = w.hwnd;
       _screenMode = false;
       _routing = null;
     });
@@ -308,7 +324,7 @@ class _RecorderPageState extends State<RecorderPage> {
     final pid = _screenMode ? 0 : _selectedPid;
     if (!_screenMode && pid == null) {
       setState(() {
-        _message = 'اول یک پنجره انتخاب کنید.';
+        _message = 'منبعی انتخاب نشده است. اول «کل صفحه» یا یکی از پنجره‌های باز را انتخاب کنید.';
         _messageOk = false;
       });
       return;
@@ -337,6 +353,7 @@ class _RecorderPageState extends State<RecorderPage> {
     try {
       final path = await engine.startRecording({
         'source_kind': _screenMode ? 'screen' : 'window',
+        'hwnd': _screenMode ? 0 : (_selectedHwnd ?? 0),
         'pid': pid ?? 0,
         'audio_mode': modeKey,
         'width': _quality.$1,
@@ -822,7 +839,8 @@ class _RecorderPageState extends State<RecorderPage> {
           ),
           const Padding(
             padding: EdgeInsets.fromLTRB(20, 10, 20, 4),
-            child: Text('پنجره‌های باز', style: TextStyle(color: textDim, fontSize: 12)),
+            child: Text('پنجره‌های باز — برای شروع، یکی را انتخاب کنید',
+                style: TextStyle(color: textDim, fontSize: 12)),
           ),
           Expanded(
             child: _windows.isEmpty
@@ -859,7 +877,7 @@ class _RecorderPageState extends State<RecorderPage> {
                         icon: Icons.apps_outlined,
                         title: w.title,
                         subtitle: w.subtitle,
-                        picked: !_screenMode && w.pid == _selectedPid,
+                        picked: !_screenMode && w.hwnd == _selectedHwnd,
                         onTap: _recording ? null : () => _pickWindow(w),
                       );
                     },
@@ -872,7 +890,8 @@ class _RecorderPageState extends State<RecorderPage> {
 
   Widget _buildMainPanel() {
     final recording = _recording;
-    final selected = _windows.where((w) => w.pid == _selectedPid).firstOrNull;
+    final selected =
+        _windows.where((w) => w.hwnd == _selectedHwnd).firstOrNull;
     final sourceLine = _screenMode
         ? 'کل صفحه — مانیتور اصلی'
         : (selected == null ? 'منبعی انتخاب نشده است' : selected.title);
@@ -884,10 +903,33 @@ class _RecorderPageState extends State<RecorderPage> {
           const Text('ضبط',
               style: TextStyle(fontSize: 28, fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
-          Text('منبع: $sourceLine',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: _captionDim),
+          const SizedBox(height: 12),
+          if (!_screenMode && selected == null)
+            _infoBar(Icons.warning_amber_outlined, warnColor,
+                'منبعی انتخاب نشده است. از پنل سمت راست «کل صفحه» یا یکی از پنجره‌های باز را انتخاب کنید. تا انتخاب نکنید، ضبط شروع نمی‌شود.')
+          else
+            Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: cardAlt,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: accent.withValues(alpha: 0.55)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.check_circle_outline,
+                      size: 20, color: accent),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text('منبع انتخاب‌شده: $sourceLine',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(height: 1.4)),
+                  ),
+                ],
+              ),
+            ),
           const SizedBox(height: 24),
           _driverPanel(recording),
           _card(children: [
@@ -1389,12 +1431,16 @@ class _RecorderPageState extends State<RecorderPage> {
                     ? 'توقف ضبط (Ctrl+Enter)'
                     : 'شروع ضبط (Ctrl+Enter)',
                 child: ElevatedButton.icon(
-                  onPressed: () =>
-                      _recording ? _stopRecording() : _startRecording(),
+                  onPressed: _recording
+                      ? _stopRecording
+                      : (_screenMode || _selectedHwnd != null)
+                          ? _startRecording
+                          : null, // disabled until the user picks a source
                   style: _recording ? _stopStyle : _primaryStyle,
                   icon: Icon(_recording ? Icons.stop : Icons.circle,
                       size: 14),
                   label: Text(_recording ? 'توقف ضبط' : 'شروع ضبط'),
+
                 ),
               ),
             ],

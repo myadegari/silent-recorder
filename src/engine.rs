@@ -95,16 +95,54 @@ impl Engine {
             return Err(format!("unknown source_kind: {source_kind}"));
         }
         let screen = source_kind == "screen";
+        // Resolve the exact window the user picked. The UI sends its
+        // handle (hwnd); pid alone is ambiguous for apps with several
+        // windows and stale after a restart, so hwnd wins when present.
+        // Audio, routing and cable checks below use the pid of this
+        // exact window, read back from the fresh lookup.
+        let hwnd = req.get("hwnd").and_then(Value::as_i64).unwrap_or(0) as isize;
+        // Explicit pick only: window mode needs a handle (current UI)
+        // or, for older callers, a pid. Neither means no pick was made,
+        // so recording must not start on a guessed window.
+        if !screen && pid == 0 && hwnd == 0 {
+            return Err("no window selected; choose a window or the full screen first".into());
+        }
         // Screen mode needs no window at all: the monitor is captured
         // directly and no pid is required for the picture.
         let fresh = if screen {
             None
+        } else if hwnd != 0 {
+            Some(
+                win::window_for_hwnd(hwnd)
+                    .ok_or_else(|| "the selected window is closed".to_string())?,
+            )
         } else {
             Some(
                 win::window_for_pid(pid)
                     .ok_or_else(|| "the selected window is closed".to_string())?,
             )
         };
+        // A handle can be reused after its window closes. When the
+        // caller sent both handle and pid, they must still agree;
+        // otherwise the pick is stale and the user must pick again.
+        // (Legacy pid-only calls keep the old first-window lookup.)
+        if let Some(w) = &fresh {
+            if hwnd != 0 && pid != 0 && w.pid != pid {
+                return Err(
+                    "the selected window has changed; pick the window again".into(),
+                );
+            }
+        }
+        let pid = fresh.as_ref().map(|w| w.pid).unwrap_or(pid);
+        if let Some(w) = &fresh {
+            if win::is_shell_utility(&w.process_name) {
+                return Err(format!(
+                    "shell/terminal windows cannot be recorded: {} ({}); pick another window or the full screen",
+                    w.title.strip_prefix("C:\\Windows\\System32\\").unwrap_or(&w.title),
+                    w.process_name
+                ));
+            }
+        }
         let mode = req
             .get("audio_mode")
             .and_then(Value::as_str)
