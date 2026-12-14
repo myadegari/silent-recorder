@@ -1,0 +1,347 @@
+//! Silent Recorder engine: the native Rust side of the Flutter app.
+//!
+//! Flutter draws the screen. This program does all Windows work: window
+//! list, per-app audio capture, cable routing and driver install.
+//! The two sides talk with one JSON object per line on stdin/stdout.
+//!
+//! Commands (Flutter -> engine), each with an "id":
+//!   ping, list_windows, detect_cable, routing {pid},
+//!   route_to_cable {pid}, unroute {pid}, start_recording {...},
+//!   stop_recording, recording_status, install_driver, driver_status,
+//!   open_url {url}, install_driver_manual {path?}, pick_folder,
+//!   pick_setup_file
+//! Replies (engine -> Flutter): {"id":n,"ok":true,"result":...} and
+//! unsolicited {"event":"driver","state":{...}} messages.
+
+mod driver;
+mod recorder;
+mod win;
+mod wgc;
+
+use std::io::{BufRead, Write};
+use std::sync::mpsc::{channel, Sender};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+type Out = Sender<String>;
+
+fn send(out: &Out, value: Value) {
+    let _ = out.send(value.to_string());
+}
+
+fn reply(out: &Out, id: Value, ok: bool, payload: Value) {
+    let mut m = serde_json::Map::new();
+    m.insert("id".into(), id);
+    m.insert("ok".into(), Value::Bool(ok));
+    if ok {
+        m.insert("result".into(), payload);
+    } else {
+        m.insert("error".into(), payload);
+    }
+    send(out, Value::Object(m));
+}
+
+struct Engine {
+    rec: Option<recorder::ActiveRecording>,
+    routed_pid: Option<u32>,
+    previous_output: Option<String>,
+    driver_job: driver::SharedState,
+}
+
+impl Engine {
+    fn cable_json() -> Value {
+        match win::find_cable_device() {
+            Some(d) => json!({"id": d.id, "name": d.name}),
+            None => Value::Null,
+        }
+    }
+
+    fn route_to_cable(&mut self, pid: u32) -> Result<Value, String> {
+        if self.rec.is_some() {
+            return Err("recording is running".into());
+        }
+        let cable = win::find_cable_device()
+            .ok_or_else(|| "virtual cable is not installed".to_string())?;
+        // A new target must not inherit the old target's route.
+        self.restore_route();
+        let previous = win::persisted_output_device(pid);
+        let pids = win::process_pids_with_same_name(pid);
+        win::set_output_device(&pids, Some(&cable.id))?;
+        self.previous_output = previous;
+        self.routed_pid = Some(pid);
+        Ok(json!({"cable": {"id": cable.id, "name": cable.name}}))
+    }
+
+    fn restore_route(&mut self) {
+        if let Some(pid) = self.routed_pid.take() {
+            let pids = win::process_pids_with_same_name(pid);
+            let _ = win::set_output_device(&pids, self.previous_output.as_deref());
+            self.previous_output = None;
+        }
+    }
+
+    fn start_recording(&mut self, req: &Value) -> Result<Value, String> {
+        if self.rec.is_some() {
+            return Err("already recording".into());
+        }
+        let pid = req.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let source_kind = req
+            .get("source_kind")
+            .and_then(Value::as_str)
+            .unwrap_or("window")
+            .to_string();
+        if source_kind != "window" && source_kind != "screen" {
+            return Err(format!("unknown source_kind: {source_kind}"));
+        }
+        let screen = source_kind == "screen";
+        // Screen mode needs no window at all: the monitor is captured
+        // directly and no pid is required for the picture.
+        let fresh = if screen {
+            None
+        } else {
+            Some(
+                win::window_for_pid(pid)
+                    .ok_or_else(|| "the selected window is closed".to_string())?,
+            )
+        };
+        let mode = req
+            .get("audio_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("app")
+            .to_string();
+        if screen && (mode == "app" || mode == "cable") {
+            return Err(
+                "screen mode has no single-program audio; choose system or none".into(),
+            );
+        }
+        let mut audio_device = String::new();
+        if mode == "cable" {
+            let cable = win::find_cable_device()
+                .ok_or_else(|| "virtual cable is not installed".to_string())?;
+            audio_device = cable.id.clone();
+            if let win::Routing::Elsewhere(name) = win::routing_for(pid, &cable.id) {
+                return Err(format!("STILL_ELSEWHERE:{name}"));
+            }
+        }
+        let output = req
+            .get("output_path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let output_path = if output.trim().is_empty() {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("recording-{stamp}.mp4")
+        } else {
+            output
+        };
+        let num = |key: &str, fallback: u64| {
+            req.get(key).and_then(Value::as_u64).unwrap_or(fallback) as u32
+        };
+        let (screen_w, screen_h) = win::screen_size();
+        let settings = recorder::Settings {
+            source_kind: source_kind.clone(),
+            hwnd: fresh.as_ref().map(|w| w.hwnd).unwrap_or(0),
+            window_title: fresh.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
+            window_x: fresh.as_ref().map(|w| w.x).unwrap_or(0),
+            window_y: fresh.as_ref().map(|w| w.y).unwrap_or(0),
+            window_w: fresh.as_ref().map(|w| w.width).unwrap_or(screen_w),
+            window_h: fresh.as_ref().map(|w| w.height).unwrap_or(screen_h),
+            pid,
+            width: num("width", 1280),
+            height: num("height", 720),
+            fps: num("fps", 30),
+            video_kbps: num("video_kbps", 6000),
+            audio_kbps: num("audio_kbps", 160),
+            audio_mode: mode,
+            audio_device,
+            mute_output: req.get("mute_output").and_then(Value::as_bool).unwrap_or(false),
+            draw_mouse: req.get("draw_mouse").and_then(Value::as_bool).unwrap_or(true),
+            output_path,
+        };
+        let rec = recorder::start(&settings)?;
+        let path = rec.output_path.clone();
+        self.rec = Some(rec);
+        Ok(json!({"path": path}))
+    }
+
+    fn handle(&mut self, req: &Value, out: &Out) {
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
+        let result: Result<Value, String> = (|| match cmd {
+            "ping" => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
+            "list_windows" => {
+                let windows: Vec<Value> = win::list_windows()
+                    .iter()
+                    .map(|w| {
+                        json!({
+                            "hwnd": w.hwnd, "title": w.title, "pid": w.pid,
+                            "process_name": w.process_name,
+                            "x": w.x, "y": w.y,
+                            "width": w.width, "height": w.height,
+                            "subtitle": w.subtitle(),
+                        })
+                    })
+                    .collect();
+                Ok(json!({"windows": windows}))
+            }
+            "detect_cable" => Ok(json!({"cable": Self::cable_json()})),
+            "routing" => {
+                let pid = req.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let cable = win::find_cable_device()
+                    .ok_or_else(|| "virtual cable is not installed".to_string())?;
+                Ok(match win::routing_for(pid, &cable.id) {
+                    win::Routing::OnCable => json!({"kind": "on_cable"}),
+                    win::Routing::Elsewhere(name) => {
+                        json!({"kind": "elsewhere", "device": name})
+                    }
+                    win::Routing::NoAudio => json!({"kind": "no_audio"}),
+                })
+            }
+            "route_to_cable" => {
+                let pid = req.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
+                self.route_to_cable(pid)
+            }
+            "unroute" => {
+                self.restore_route();
+                Ok(json!({}))
+            }
+            "start_recording" => self.start_recording(req),
+            "stop_recording" => match self.rec.take() {
+                Some(mut rec) => Ok(json!({"path": recorder::stop(&mut rec)?})),
+                None => Err("not recording".into()),
+            },
+            "recording_status" => Ok(match &self.rec {
+                Some(rec) => {
+                    let p = rec.progress();
+                    json!({
+                        "recording": true,
+                        "elapsed_secs": p.elapsed_secs,
+                        "frames": p.frames,
+                        "size_bytes": p.size_bytes,
+                        "path": rec.output_path,
+                    })
+                }
+                None => json!({"recording": false}),
+            }),
+            "install_driver" => Ok(json!({
+                "started": driver::start_background(self.driver_job.clone())
+            })),
+            "driver_status" => Ok(json!({"state": driver_state_json(&self.driver_job)})),
+            "install_driver_manual" => {
+                let picked = req
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .filter(|p| !p.trim().is_empty())
+                    .or_else(|| win::find_driver_pack().map(|p| p.to_string_lossy().into_owned()));
+                let setup = picked.ok_or_else(|| "NO_PACK".to_string())?;
+                win::install_driver_package(&setup)?;
+                Ok(json!({"started": true}))
+            }
+            "open_url" => {
+                let url = req.get("url").and_then(Value::as_str).unwrap_or("");
+                win::open_url(url)?;
+                Ok(json!({}))
+            }
+            "pick_folder" => Ok(json!({
+                "path": rfd::FileDialog::new().pick_folder().map(|p| p.to_string_lossy().into_owned())
+            })),
+            "pick_setup_file" => {
+                let file = rfd::FileDialog::new()
+                    .set_title("VBCABLE_Setup_x64.exe")
+                    .add_filter("VB-CABLE setup", &["exe"])
+                    .pick_file();
+                Ok(json!({
+                    "path": file.map(|p| p.to_string_lossy().into_owned())
+                }))
+            }
+            _ => Err(format!("unknown command: {cmd}")),
+        })();
+        match result {
+            Ok(v) => reply(out, id, true, v),
+            Err(e) => reply(out, id, false, Value::String(e)),
+        }
+    }
+}
+
+fn driver_state_json(state: &driver::SharedState) -> Value {
+    match &*state.lock().unwrap() {
+        driver::JobState::Idle => json!({"kind": "idle"}),
+        driver::JobState::Downloading { received, total } => {
+            json!({"kind": "downloading", "received": received, "total": total})
+        }
+        driver::JobState::Extracting => json!({"kind": "extracting"}),
+        driver::JobState::LaunchingInstaller => json!({"kind": "launching"}),
+        driver::JobState::WaitingInstaller => json!({"kind": "waiting"}),
+        driver::JobState::Done => json!({"kind": "done"}),
+        driver::JobState::DoneNeedsReboot => json!({"kind": "reboot"}),
+        driver::JobState::Failed(e) => json!({"kind": "failed", "error": e}),
+    }
+}
+
+fn main() {
+    // The setup program runs: sr-engine.exe --install-driver
+    // Downloads the official VB-CABLE zip, unpacks it, and starts the
+    // vendor setup. This path does not read stdin, so it can run alone.
+    if std::env::args().nth(1).as_deref() == Some("--install-driver") {
+        std::process::exit(driver::run_cli_install());
+    }
+    let (tx, rx) = channel::<String>();
+    // One writer thread owns stdout, so lines never mix.
+    std::thread::spawn(move || {
+        let stdout = std::io::stdout();
+        let mut lock = stdout.lock();
+        for line in rx {
+            let _ = writeln!(lock, "{line}");
+            let _ = lock.flush();
+        }
+    });
+
+    let driver_job = driver::new_shared();
+    // Report driver state changes to Flutter as they happen.
+    {
+        let job = driver_job.clone();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut last = String::new();
+            loop {
+                let value = driver_state_json(&job);
+                let text = value.to_string();
+                if text != last {
+                    last = text;
+                    send(&tx, json!({"event": "driver", "state": value}));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+    }
+
+    let mut engine = Engine {
+        rec: None,
+        routed_pid: None,
+        previous_output: None,
+        driver_job,
+    };
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        engine.handle(&req, &tx);
+    }
+    // Flutter closed the pipe (app closing): stop cleanly and put the
+    // target app back on its old output.
+    if let Some(mut rec) = engine.rec.take() {
+        let _ = recorder::stop(&mut rec);
+    }
+    engine.restore_route();
+}

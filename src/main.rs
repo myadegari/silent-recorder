@@ -4,6 +4,7 @@ mod driver;
 mod fa;
 mod recorder;
 mod win;
+mod wgc;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -316,6 +317,7 @@ impl App {
         let fresh = win::window_for_pid(w.pid).unwrap_or_else(|| w.clone());
         let settings = recorder::Settings {
             source_kind: "window".into(),
+            hwnd: fresh.hwnd,
             window_title: fresh.title.clone(),
             window_x: fresh.x,
             window_y: fresh.y,
@@ -878,7 +880,7 @@ impl eframe::App for App {
             ui.add_space(6.0);
             rtl_text(
                 ui,
-                RichText::new("H.264 · MP4 · AAC · gdigrab · egui").color(DIM).small(),
+                RichText::new("H.264 · MP4 · AAC · WGC · egui").color(DIM).small(),
             );
         });
     }
@@ -899,18 +901,26 @@ fn run_headless(args: &[String]) -> i32 {
         String::new()
     };
 
-    // Fresh rectangle for the captured region (video surfaces go black
-    // with gdigrab title capture, so we capture the desktop region).
+    // An empty title means screen mode: the primary monitor is captured
+    // directly with WGC and no window (hence no hwnd) is needed.
+    let (sw, sh) = win::screen_size();
     let (wx, wy, ww, wh) = match (pid != 0)
         .then(|| win::window_for_pid(pid))
         .flatten()
     {
-        Some(w) => (w.x, w.y, w.width, w.height),
-        None if title.is_empty() => (0, 0, 1920, 1040),
-        None => (0, 0, 1920, 1040),
+        Some(w) if !title.is_empty() => (w.x, w.y, w.width, w.height),
+        _ => (0, 0, sw, sh),
     };
     let settings = recorder::Settings {
         source_kind: if title.is_empty() { "screen".into() } else { "window".into() },
+        hwnd: if title.is_empty() {
+            0
+        } else {
+            match (pid != 0).then(|| win::window_for_pid(pid)).flatten().map(|w| w.hwnd) {
+                Some(h) => h,
+                None => 0,
+            }
+        },
         window_title: title.clone(),
         window_x: wx,
         window_y: wy,
@@ -924,7 +934,8 @@ fn run_headless(args: &[String]) -> i32 {
         audio_kbps: 160,
         audio_mode: if cable {
             "cable".into()
-        } else if pid == 0 {
+        } else if pid == 0 || title.is_empty() {
+            // Screen mode has no single-program audio.
             "system".into()
         } else {
             "app".into()

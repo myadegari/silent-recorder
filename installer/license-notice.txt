@@ -1,0 +1,20 @@
+Silent Recorder
+===============
+
+GPL-compatible open source recorder. It needs ffmpeg (bundled in the
+"binaries" folder) to write H.264 MP4 files. ffmpeg is licensed under the
+LGPL/GPL; see https://ffmpeg.org for details.
+
+Optional dependency: VB-CABLE
+------------------------------
+VB-CABLE is a separate product by V.Burel (vb-audio.com). Its license does
+not allow bundling its files inside another setup program, so this setup
+never contains them. If you tick "Install the VB-CABLE virtual audio
+driver", the setup program downloads the official, unmodified zip from
+vb-audio.com during installation, unpacks it in a temp folder, and starts
+the vendor's own setup program. You see the normal Windows admin prompt
+and the vendor installer window.
+
+You can also install it later from inside Silent Recorder (the app checks
+on every start whether the cable device exists and offers the download),
+or by hand from https://vb-audio.com/Cable/

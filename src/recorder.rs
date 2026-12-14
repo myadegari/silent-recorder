@@ -1,8 +1,13 @@
-//! Recording engine: gdigrab video + per-app WASAPI audio into one ffmpeg process.
+//! Recording engine: window-direct video (WGC) + per-app WASAPI audio
+//! into one ffmpeg process.
 //!
-//! Audio path: the capture library taps only the chosen process tree, so other
-//! apps never reach the recording. ffmpeg receives raw s16le PCM on stdin and
-//! muxes it with the H.264 video.
+//! Video path: Windows.Graphics.Capture takes frames from the window's own
+//! composited output, not from screen pixels. Minimizing, moving or
+//! covering the window does not change the recording. Frames arrive as
+//! packed BGRA rows on a named pipe, which ffmpeg reads as rawvideo.
+//! Audio path: the capture library taps only the chosen process tree, so
+//! other apps never reach the recording. ffmpeg receives raw s16le PCM on
+//! stdin and muxes it with the H.264 video.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,12 +23,12 @@ use crate::win::OutputMuteGuard;
 pub struct Settings {
     /// "window" or "screen"
     pub source_kind: String,
-    /// gdigrab `title=` value, only for windows
+    /// Window title (display/diagnostics only; capture uses hwnd).
     pub window_title: String,
-    /// Window rectangle on the screen, used for region capture.
-    /// gdigrab title capture makes hardware/hardware-accelerated
-    /// video surfaces black, so the visible region is captured from
-    /// the desktop instead.
+    /// Window handle for direct window capture (WGC). Ignored in screen
+    /// mode, where the primary monitor is captured instead.
+    pub hwnd: isize,
+    /// Window rectangle on the screen (diagnostics only).
     pub window_x: i32,
     pub window_y: i32,
     pub window_w: i32,
@@ -54,6 +59,10 @@ pub struct ActiveRecording {
     audio_thread: Option<std::thread::JoinHandle<()>>,
     mute_guard: Option<OutputMuteGuard>,
     stderr_tail: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Direct window capture (window mode only). Stopped before ffmpeg ends.
+    capture: Option<crate::wgc::CaptureHandle>,
+    /// Forwards captured frames to the video pipe; joined on stop.
+    writer_thread: Option<std::thread::JoinHandle<()>>,
     pub output_path: String,
 }
 
@@ -98,45 +107,30 @@ fn absolute_output(raw: &str) -> PathBuf {
 }
 
 /// ffmpeg arguments: H.264 in MP4, scaled and padded to the chosen size.
-pub fn build_args(s: &Settings, has_audio: bool) -> Vec<String> {
+/// Video comes from a named pipe as raw BGRA (input 0); audio, when
+/// present, is s16le PCM on stdin (input 1).
+pub fn build_args(s: &Settings, has_audio: bool, frame_w: u32, frame_h: u32, pipe: &str) -> Vec<String> {
     let fps = s.fps.to_string();
     let mut a: Vec<String> = Vec::new();
-    for v in ["-hide_banner", "-loglevel", "info", "-y", "-f", "gdigrab"] {
+    for v in ["-hide_banner", "-loglevel", "info", "-y"] {
         a.push(v.into());
     }
-    a.push("-framerate".into());
-    a.push(fps.clone());
-    if !s.draw_mouse {
-        a.push("-draw_mouse".into());
-        a.push("0".into());
-    }
-    // gdigrab needs even dimensions for yuv420p and non-negative offsets.
-    // A maximized window starts at (-8,-8) with invisible borders; clamp it.
-    let cap_x = s.window_x.max(0);
-    let cap_y = s.window_y.max(0);
-    let mut cap_w = s.window_w - (cap_x - s.window_x).max(0);
-    let mut cap_h = s.window_h - (cap_y - s.window_y).max(0);
-    // Never run past the right/bottom screen edge: gdigrab rejects it.
-    let (sw, sh) = crate::win::screen_size();
-    if sw > 0 && cap_x + cap_w > sw {
-        cap_w = sw - cap_x;
-    }
-    if sh > 0 && cap_y + cap_h > sh {
-        cap_h = sh - cap_y;
-    }
-    cap_w = (cap_w.max(2) / 2) * 2;
-    cap_h = (cap_h.max(2) / 2) * 2;
-    a.push("-video_size".into());
-    a.push(format!("{cap_w}x{cap_h}"));
-    a.push("-offset_x".into());
-    a.push(cap_x.to_string());
-    a.push("-offset_y".into());
-    a.push(cap_y.to_string());
-    a.push("-i".into());
-    if s.source_kind == "window" {
-        a.push("desktop".into());
-    } else {
-        a.push("desktop".into());
+    // Window frames: raw BGRA from the capture pipe.
+    let fw = (frame_w.max(2) / 2) * 2;
+    let fh = (frame_h.max(2) / 2) * 2;
+    for v in [
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgra",
+        "-s",
+        &format!("{fw}x{fh}"),
+        "-r",
+        &fps,
+        "-i",
+        pipe,
+    ] {
+        a.push(v.to_string());
     }
 
     if has_audio {
@@ -190,6 +184,7 @@ pub fn build_args(s: &Settings, has_audio: bool) -> Vec<String> {
     a.push(s.output_path.clone());
     a
 }
+
 
 #[cfg(windows)]
 fn build_target(s: &Settings) -> Result<capture_system_or_process_audio::CaptureTarget, String> {
@@ -281,11 +276,24 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
     if s.width == 0 || s.height == 0 {
         return Err("invalid resolution".into());
     }
+    if s.source_kind != "window" && s.source_kind != "screen" {
+        return Err(format!("unknown source kind: {}", s.source_kind));
+    }
+    if s.source_kind == "window" && s.hwnd == 0 {
+        return Err("no window selected for direct capture".into());
+    }
     if s.source_kind == "window" && s.window_title.trim().is_empty() {
         return Err("no window selected".into());
     }
     if s.audio_mode == "app" && s.pid == 0 {
         return Err("no app selected for audio".into());
+    }
+    if s.source_kind == "screen"
+        && (s.audio_mode == "app" || s.audio_mode == "cable")
+    {
+        return Err(
+            "screen mode has no single-program audio; choose system or none".into(),
+        );
     }
 
     let mut settings = s.clone();
@@ -301,8 +309,56 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         || settings.audio_mode == "cable"
         || settings.audio_mode == "system";
     let ffmpeg = ffmpeg_path();
-    let args = build_args(&settings, has_audio);
 
+    // One capture session for the whole recording. Frames go to a channel;
+    // a writer thread below forwards them to ffmpeg's video pipe.
+    let (frame_tx, frame_rx) =
+        std::sync::mpsc::sync_channel::<crate::wgc::CapturedFrame>(8);
+    #[cfg(windows)]
+    let capture = {
+        let tx_screen = frame_tx.clone();
+        let tx_window = frame_tx.clone();
+        drop(frame_tx);
+        if settings.source_kind == "screen" {
+            crate::wgc::start_monitor_capture(
+                settings.draw_mouse,
+                settings.fps,
+                move |frame| {
+                    let _ = tx_screen.try_send(frame);
+                },
+            )
+            .map_err(|e| format!("screen capture unavailable: {e}"))?
+        } else {
+            crate::wgc::start_capture(
+                settings.hwnd,
+                settings.draw_mouse,
+                settings.fps,
+                move |frame| {
+                    let _ = tx_window.try_send(frame);
+                },
+            )
+            .map_err(|e| format!("window capture unavailable: {e}"))?
+        }
+    };
+    #[cfg(windows)]
+    let (frame_w, frame_h) = (capture.width, capture.height);
+    #[cfg(not(windows))]
+    let (frame_w, frame_h) = (settings.width, settings.height);
+
+    let pipe_name = format!(
+        r"\\.\pipe\SilentRecorderWgc{}",
+        std::process::id()
+    );
+    let args = build_args(&settings, has_audio, frame_w, frame_h, &pipe_name);
+
+    // Named pipe server for video frames. ffmpeg connects as client.
+    #[cfg(windows)]
+    let pipe_server = crate::wgc::PipeServer::create(&pipe_name)
+        .map_err(|e| format!("video pipe: {e}"))?;
+    #[cfg(not(windows))]
+    let pipe_server: Option<()> = None;
+
+    let mut cmd = Command::new(&ffmpeg);
     let mut cmd = Command::new(&ffmpeg);
     cmd.args(&args)
         .stdin(if has_audio { Stdio::piped() } else { Stdio::null() })
@@ -332,6 +388,62 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
             }
         });
     }
+
+    // Writer thread: pipe connect, then cropped BGRA frames ffmpeg input 0.
+    #[cfg(windows)]
+    let writer_thread = Some({
+        let fw = (frame_w.max(2) / 2) * 2;
+        let fh = (frame_h.max(2) / 2) * 2;
+        // Connect here (blocks until ffmpeg opens its end), then hand the
+        // raw handle to the writer thread. PipeServer must not be dropped
+        // twice, so forget it and let the File own the handle.
+        let raw = pipe_server.handle().0 as usize;
+        let server_handle = pipe_server.handle();
+        let _ = server_handle;
+        if pipe_server.wait_connected().is_err() {
+            let _ = child.kill();
+            return Err("ffmpeg did not connect to the video pipe".into());
+        }
+        std::mem::forget(pipe_server);
+        std::thread::spawn(move || {
+            use std::io::Write;
+            use std::os::windows::io::FromRawHandle;
+            let mut file = unsafe {
+                std::fs::File::from_raw_handle(raw as std::os::windows::io::RawHandle)
+            };
+            let mut buf = vec![0u8; fw as usize * 4 * fh as usize];
+            while let Ok(frame) = frame_rx.recv() {
+                if frame.width < fw || frame.height < fh {
+                    continue;
+                }
+                let row_src = frame.width as usize * 4;
+                let row_dst = fw as usize * 4;
+                for row in 0..fh as usize {
+                    let src_off = row * row_src;
+                    let dst_off = row * row_dst;
+                    if src_off + row_dst <= frame.bgra.len() {
+                        buf[dst_off..dst_off + row_dst]
+                            .copy_from_slice(&frame.bgra[src_off..src_off + row_dst]);
+                    }
+                }
+                if file.write_all(&buf).is_err() {
+                    break;
+                }
+            }
+            let _ = file.flush();
+        })
+    });
+    #[cfg(not(windows))]
+    let writer_thread: Option<std::thread::JoinHandle<()>> = {
+        drop(frame_rx);
+        let _ = pipe_server;
+        None
+    };
+
+    #[cfg(not(windows))]
+    let capture: Option<crate::wgc::CaptureHandle> = None;
+    #[cfg(windows)]
+    let capture = Some(capture);
 
     let stop_flag = Arc::new(AtomicBool::new(false));
 
@@ -368,13 +480,23 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         audio_thread,
         mute_guard,
         stderr_tail: tail,
+        capture,
+        writer_thread,
         output_path: settings.output_path,
     })
 }
 
 pub fn stop(rec: &mut ActiveRecording) -> Result<String, String> {
+    if let Some(mut cap) = rec.capture.take() {
+        cap.stop();
+    }
     rec.stop_flag.store(true, Ordering::Relaxed);
     if let Some(t) = rec.audio_thread.take() {
+        let _ = t.join();
+    }
+    // Capture thread ended -> frame channel closed -> writer closes the
+    // video pipe, so ffmpeg sees EOF on input 0 too.
+    if let Some(t) = rec.writer_thread.take() {
         let _ = t.join();
     }
     if let Some(mut stdin) = rec.stdin.take() {
@@ -432,6 +554,7 @@ mod tests {
     fn sample() -> Settings {
         Settings {
             source_kind: "window".into(),
+            hwnd: 1234,
             window_title: "Player".into(),
             window_x: 0,
             window_y: 0,
@@ -453,10 +576,10 @@ mod tests {
 
     #[test]
     fn args_include_window_and_app_audio() {
-        let joined = build_args(&sample(), true).join(" ");
-        assert!(joined.contains("gdigrab"));
-        assert!(joined.contains("-video_size 1920x1040"));
-        assert!(joined.contains("-i desktop"));
+        let joined = build_args(&sample(), true, 1920, 1040, r"\.\pipe	est").join(" ");
+        assert!(joined.contains("rawvideo"));
+        assert!(joined.contains("-s 1920x1040"));
+        assert!(joined.contains(r"\.\pipe	est"));
         assert!(joined.contains("s16le"));
         assert!(joined.contains("pipe:0"));
         assert!(joined.contains("libx264"));
@@ -468,15 +591,11 @@ mod tests {
     #[test]
     fn args_clamp_region() {
         let mut s = sample();
-        // Maximized window: invisible borders give negative offsets/odd size.
-        s.window_x = -8;
-        s.window_y = -8;
+        // Odd frame sizes are rounded down to even for yuv420p.
         s.window_w = 1025;
-        s.window_h = 769;
-        let joined = build_args(&s, false).join(" ");
-        assert!(joined.contains("-video_size 1016x760"), "joined: {joined}");
-        assert!(joined.contains("-offset_x 0"));
-        assert!(joined.contains("-offset_y 0"));
+        let joined = build_args(&s, false, 1025, 769, r"\.\pipe	est").join(" ");
+        assert!(joined.contains("-s 1024x768"), "joined: {joined}");
+        assert!(joined.contains("-pix_fmt bgra"), "joined: {joined}");
     }
 
     #[test]
@@ -484,7 +603,7 @@ mod tests {
         let mut s = sample();
         s.audio_mode = "cable".into();
         s.audio_device = "cable-id".into();
-        let joined = build_args(&s, true).join(" ");
+        let joined = build_args(&s, true, 1920, 1040, r"\.\pipe	est").join(" ");
         assert!(joined.contains("s16le"));
         assert!(joined.contains("pipe:0"));
     }
@@ -494,9 +613,9 @@ mod tests {
         let mut s = sample();
         s.source_kind = "screen".into();
         s.draw_mouse = false;
-        let joined = build_args(&s, false).join(" ");
-        assert!(joined.contains("-i desktop"));
-        assert!(joined.contains("-draw_mouse 0"));
+        let joined = build_args(&s, false, 1920, 1040, r"\.\pipe	est").join(" ");
+        assert!(joined.contains(r"\.\pipe	est"));
+        assert!(!joined.contains("-draw_mouse"), "joined: {joined}");
         assert!(!joined.contains("s16le"));
         assert!(!joined.contains("aac"));
     }
