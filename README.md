@@ -72,7 +72,7 @@ flutter build windows --release
 
 ### مجوز
 
-کد این پروژه در این ریپو بدون فایل مجوز جداگانه منتشر شده است. فونت Vazirmatn Soft با مجوز OFL منتشر شده است (`flutter_app/assets/fonts/VazirmatnSoft-OFL.txt` را ببینید). `ffmpeg.exe` تابع مجوز خودش است.
+کد این پروژه با مجوز MIT منتشر شده است (فایل `LICENSE` را ببینید). فونت Vazirmatn Soft با مجوز OFL منتشر شده است (`flutter_app/assets/fonts/VazirmatnSoft-OFL.txt` را ببینید). `ffmpeg.exe` تابع مجوز خودش است.
 
 </div>
 
@@ -136,4 +136,4 @@ flutter build windows --release
 
 ### License
 
-This repository is published without a separate license file. The Vazirmatn Soft font is under the OFL license (see `flutter_app/assets/fonts/VazirmatnSoft-OFL.txt`). `ffmpeg.exe` follows its own license.
+The code in this repository is released under the MIT License (see the `LICENSE` file). The Vazirmatn Soft font is under the OFL license (see `flutter_app/assets/fonts/VazirmatnSoft-OFL.txt`). `ffmpeg.exe` follows its own license.
