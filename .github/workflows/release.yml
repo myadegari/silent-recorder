@@ -3,6 +3,13 @@ name: Build and release
 # Push a version tag (for example v0.2.0) to build the installer and
 # publish it under Releases. A push to any branch only builds and
 # uploads the installer as a workflow artifact, without a release.
+#
+# One version everywhere: the tag decides. On a tag build, the job
+# stamps the tag version into Cargo.toml, pubspec.yaml (build number
+# = run number), update_checker.dart, and the installer script
+# before building, so a tag push can never ship mismatched versions.
+# Change the version in one place only: the tag. Local builds keep
+# whatever is in the files.
 
 on:
   push:
@@ -22,6 +29,32 @@ jobs:
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
+
+      - name: Stamp the version from the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $v = $env:GITHUB_REF_NAME -replace '^v',''
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "tag '$env:GITHUB_REF_NAME' is not a version tag" }
+          $build = $env:GITHUB_RUN_NUMBER
+          # Write without a BOM so the stamped files stay clean.
+          function Save-Utf8($path, $text) {
+            [System.IO.File]::WriteAllText((Join-Path (Get-Location) $path), $text, (New-Object System.Text.UTF8Encoding($false)))
+          }
+          $cargo = Get-Content Cargo.toml -Raw
+          $cargo = $cargo -replace '(?m)^version = ".*"', "version = \"$v\""
+          Save-Utf8 'Cargo.toml' $cargo
+          $pub = Get-Content flutter_app/pubspec.yaml -Raw
+          $pub = $pub -replace '(?m)^version: .*', "version: $v+$build"
+          Save-Utf8 'flutter_app/pubspec.yaml' $pub
+          $dart = Get-Content flutter_app/lib/update_checker.dart -Raw
+          $dart = $dart -replace "const String appVersion = '.*';", "const String appVersion = '$v';"
+          Save-Utf8 'flutter_app/lib/update_checker.dart' $dart
+          $iss = Get-Content installer/silent-recorder.iss -Raw
+          $iss = $iss -replace '#define MyAppVersion ".*"', "#define MyAppVersion \"$v\""
+          $iss = $iss -replace 'VersionInfoVersion=[0-9.]+', "VersionInfoVersion=$v.0"
+          Save-Utf8 'installer/silent-recorder.iss' $iss
+          Write-Host "stamped version $v (build $build)"
 
       - name: Set up Rust (stable, MSVC)
         uses: dtolnay/rust-toolchain@stable
