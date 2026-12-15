@@ -1,4 +1,5 @@
-//! Windows helpers used by the recorder: window list and output mute guard.
+//! Windows helpers used by the recorder: window list, minimize lock and
+//! output mute guard.
 
 #[cfg(windows)]
 use windows::core::*;
@@ -637,6 +638,144 @@ pub fn play_tone_to_device(device_id: &str, seconds: f32) -> std::result::Result
     Ok(())
 }
 
+/// Keeps one recorded window from staying minimized.
+///
+/// Windows stops composing the frames of a minimized window, so WGC
+/// window capture gets no new frames while the window is minimized and
+/// the recording freezes on its last frame. While a window recording
+/// runs (and the user opted in), this guard:
+/// 1. strips `WS_MINIMIZEBOX` from the window style, so its minimize
+///    button is removed and the usual minimize commands do nothing;
+/// 2. watches `IsIconic` on a short poll, and if the window still gets
+///    minimized (taskbar thumbnail, `Win+Down`, `ShowWindow(SW_MINIMIZE)`,
+///    the app itself), restores it with `SW_SHOWNOACTIVATE` — shown
+///    without taking focus — and pushes it behind other windows.
+///
+/// On release the original style comes back, but only when the window
+/// actually had a minimize box; a window that never had one keeps the
+/// style it already had.
+pub struct MinimizeLock {
+    hwnd: isize,
+    original_style: isize,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+fn set_window_style(hwnd: HWND, style: isize) {
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND(std::ptr::null_mut()),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+impl MinimizeLock {
+    /// Engages the lock on `hwnd`. Returns `None` when the window is
+    /// gone, so a closed or reused handle never gets a lock.
+    pub fn engage(hwnd: isize) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let handle = HWND(hwnd as *mut core::ffi::c_void);
+            if hwnd == 0 || !unsafe { IsWindow(handle) }.as_bool() {
+                return None;
+            }
+            let original_style = unsafe { GetWindowLongPtrW(handle, GWL_STYLE) };
+            set_window_style(handle, original_style & !(WS_MINIMIZEBOX.0 as isize));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let thread_stop = stop.clone();
+            // The raw handle crosses threads by value only; every use
+            // stays a `Send`-free Win32 call on the numeric id.
+            let watch_hwnd = hwnd;
+            let thread = std::thread::spawn(move || {
+                use std::sync::atomic::Ordering;
+                let handle = HWND(watch_hwnd as *mut core::ffi::c_void);
+                while !thread_stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    if thread_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if !unsafe { IsWindow(handle) }.as_bool() {
+                        break;
+                    }
+                    if unsafe { IsIconic(handle) }.as_bool() {
+                        // Bottom first, then show without focus, in one
+                        // pass: the window never pops to the front.
+                        let bottom = unsafe {
+                            SetWindowPos(
+                                handle,
+                                HWND_BOTTOM,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            )
+                        };
+                        let _ = bottom;
+                        unsafe {
+                            ShowWindowAsync(handle, SW_SHOWNOACTIVATE);
+                        }
+                        let bottom2 = unsafe {
+                            SetWindowPos(
+                                handle,
+                                HWND_BOTTOM,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            )
+                        };
+                        let _ = bottom2;
+                    }
+                }
+            });
+            Some(Self {
+                hwnd,
+                original_style,
+                stop,
+                thread: Some(thread),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = hwnd;
+            None
+        }
+    }
+
+    /// Stops the watcher and puts the original window style back.
+    pub fn release(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        #[cfg(windows)]
+        {
+            if self.original_style & (WS_MINIMIZEBOX.0 as isize) != 0 {
+                let handle = HWND(self.hwnd as *mut core::ffi::c_void);
+                if unsafe { IsWindow(handle) }.as_bool() {
+                    set_window_style(handle, self.original_style);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for MinimizeLock {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 /// Mutes the default output and restores the previous state on drop.
 pub struct OutputMuteGuard {
     #[cfg(windows)]
@@ -1081,6 +1220,108 @@ mod tests {
     fn normal_apps_are_not_blocked() {
         for name in ["notepad.exe", "Code.exe", "chrome.exe", ""] {
             assert!(!is_shell_utility(name), "{name} should be offered");
+        }
+    }
+}
+
+
+#[cfg(test)]
+#[cfg(windows)]
+mod minimize_lock_tests {
+    use super::MinimizeLock;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::PCWSTR;
+
+    unsafe extern "system" fn dummy_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    #[test]
+    fn lock_restores_minimized_window_and_style() {
+        unsafe {
+            let class_name: Vec<u16> =
+                "SilentRecorderMinimizeLockTest\0".encode_utf16().collect();
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(dummy_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: HINSTANCE(std::ptr::null_mut()),
+                hIcon: std::mem::zeroed(),
+                hCursor: std::mem::zeroed(),
+                hbrBackground: std::mem::zeroed(),
+                lpszMenuName: PCWSTR::null(),
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+            };
+            let _ = RegisterClassW(&wc);
+            let title: Vec<u16> = "lock test\0".encode_utf16().collect();
+            let hwnd = match CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                WS_OVERLAPPEDWINDOW,
+                100,
+                100,
+                400,
+                300,
+                None,
+                None,
+                None,
+                None,
+            ) {
+                Ok(h) => h,
+                Err(e) => panic!("test window creation failed: {e:?}"),
+            };
+            let _ = ShowWindow(hwnd, SW_SHOW);
+
+            let had_min_box =
+                GetWindowLongPtrW(hwnd, GWL_STYLE) & (WS_MINIMIZEBOX.0 as isize) != 0;
+            assert!(had_min_box, "test window should start with a minimize box");
+
+            let mut lock =
+                MinimizeLock::engage(hwnd.0 as isize).expect("lock should engage");
+            let locked_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            assert_eq!(
+                locked_style & (WS_MINIMIZEBOX.0 as isize),
+                0,
+                "minimize box should be stripped while locked"
+            );
+
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            // ShowWindowAsync posts to the owning thread's queue, so the
+            // test thread must pump messages while the watcher runs.
+            // A real target app already has its own message loop.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+            while std::time::Instant::now() < deadline {
+                let mut msg = MSG::default();
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let stayed_minimized = IsIconic(hwnd).as_bool();
+
+            lock.release();
+            let restored = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let _ = DestroyWindow(hwnd);
+            assert!(
+                !stayed_minimized,
+                "window stayed minimized while locked"
+            );
+            assert_ne!(
+                restored & (WS_MINIMIZEBOX.0 as isize),
+                0,
+                "minimize box should come back on release"
+            );
         }
     }
 }

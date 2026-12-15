@@ -2,9 +2,12 @@
 //! into one ffmpeg process.
 //!
 //! Video path: Windows.Graphics.Capture takes frames from the window's own
-//! composited output, not from screen pixels. Minimizing, moving or
-//! covering the window does not change the recording. Frames arrive as
-//! packed BGRA rows on a named pipe, which ffmpeg reads as rawvideo.
+//! composited output, not from screen pixels. Moving or covering the
+//! window does not change the recording; minimizing does — Windows stops
+//! composing a minimized window's frames, so the optional window lock
+//! (see `win::MinimizeLock`) keeps the recorded window restored while a
+//! window recording runs. Frames arrive as packed BGRA rows on a named
+//! pipe, which ffmpeg reads as rawvideo.
 //! Audio path: the capture library taps only the chosen process tree, so
 //! other apps never reach the recording. ffmpeg receives raw s16le PCM on
 //! stdin and muxes it with the H.264 video.
@@ -46,6 +49,8 @@ pub struct Settings {
     pub audio_device: String,
     /// mute the default output while recording
     pub mute_output: bool,
+    /// keep the recorded window from staying minimized (window mode only)
+    pub lock_window: bool,
     pub draw_mouse: bool,
     pub output_path: String,
 }
@@ -58,6 +63,8 @@ pub struct ActiveRecording {
     stop_flag: Arc<AtomicBool>,
     audio_thread: Option<std::thread::JoinHandle<()>>,
     mute_guard: Option<OutputMuteGuard>,
+    /// Keeps the recorded window restored; released when recording ends.
+    minimize_lock: Option<crate::win::MinimizeLock>,
     stderr_tail: Arc<std::sync::Mutex<Vec<String>>>,
     /// Direct window capture (window mode only). Stopped before ffmpeg ends.
     capture: Option<crate::wgc::CaptureHandle>,
@@ -472,6 +479,15 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         None
     };
 
+    // Window mode only: while the user opted in, keep the recorded window
+    // out of the minimized state so WGC keeps delivering frames. The
+    // capture session is already running at this point.
+    let minimize_lock = if settings.source_kind == "window" && settings.lock_window {
+        crate::win::MinimizeLock::engage(settings.hwnd)
+    } else {
+        None
+    };
+
     Ok(ActiveRecording {
         child,
         stdin: stdin_handle,
@@ -479,6 +495,7 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         stop_flag,
         audio_thread,
         mute_guard,
+        minimize_lock,
         stderr_tail: tail,
         capture,
         writer_thread,
@@ -523,6 +540,9 @@ pub fn stop(rec: &mut ActiveRecording) -> Result<String, String> {
     if let Some(g) = rec.mute_guard.take() {
         g.restore();
     }
+    if let Some(mut lock) = rec.minimize_lock.take() {
+        lock.release();
+    }
     Ok(rec.output_path.clone())
 }
 
@@ -544,6 +564,16 @@ impl ActiveRecording {
             }
         }
         Progress { elapsed_secs, frames, size_bytes }
+    }
+}
+
+impl Drop for ActiveRecording {
+    fn drop(&mut self) {
+        // A recording dropped without `stop()` (error paths) must still
+        // give the recorded window its minimize box back.
+        if let Some(mut lock) = self.minimize_lock.take() {
+            lock.release();
+        }
     }
 }
 
@@ -569,6 +599,7 @@ mod tests {
             audio_mode: "app".into(),
             audio_device: String::new(),
             mute_output: false,
+            lock_window: true,
             draw_mouse: true,
             output_path: "out.mp4".into(),
         }

@@ -123,7 +123,9 @@ stay above 3:1. Focus uses the accent at 32% (dark) / 22% (light).
   accent dot when picked.
 - **Switch**: shadcn-style, 36×20 track with a 16px white thumb, 150ms
   slide, off = `sliderTrack`, on = accent, no ripple or Material overlay.
-  The hit area is 42×40 around the 36×20 visual.
+  The hit area is 42×40 around the 36×20 visual. The window-lock switch
+  (Video card, window mode only, default on) is saved in `settings.json`
+  next to the language and is disabled while recording.
 - **Segmented control (quality)**: `wellFill` track, radius 10, 3px inset;
   selected pill = `pillFill` + `hairlineStrong` outline, radius 7,
   `pillText` 600, label 13.
@@ -156,6 +158,12 @@ stay above 3:1. Focus uses the accent at 32% (dark) / 22% (light).
   to the choice that needs the cable. No second banner in the header; a user
   who picks "Whole system" or "No audio" sees no cable warning.
 - One primary button style; recording and idle share it.
+- **Window lock** (Video card, window mode only): on by default. While
+  recording it removes the target window's minimize box and restores the
+  window without focus if it is minimized anyway, so WGC window capture
+  keeps getting frames. The original style comes back on stop. It is a
+  switch, never silent: with the lock off, a minimized window freezes
+  the video (audio keeps recording).
 - Main panel uses a card grid: two columns at ≥ 860px panel width (video +
   output in one column, audio in the other, natural heights so no card is
   stretched with empty space); one column below that.
@@ -216,7 +224,8 @@ keyboard focus is an accent tint (`focus`).
   `focusRing` outline (white on accent fills). Icon-only buttons have
   tooltips (accessible names).
 - Screen readers: sliders carry the field name as their label and the
-  value through `semanticFormatterCallback`; the mouse switch merges the
+  value through `semanticFormatterCallback`; the mouse and window-lock
+  switches merge the
   field name, caption and toggled state; the quality group carries its
   field name; visible duplicate labels are excluded from semantics. Sidebar
   rows, audio tiles, quality segments and the language switch expose

@@ -197,6 +197,7 @@ impl Engine {
             audio_mode: mode,
             audio_device,
             mute_output: req.get("mute_output").and_then(Value::as_bool).unwrap_or(false),
+            lock_window: req.get("lock_window").and_then(Value::as_bool).unwrap_or(false),
             draw_mouse: req.get("draw_mouse").and_then(Value::as_bool).unwrap_or(true),
             output_path,
         };

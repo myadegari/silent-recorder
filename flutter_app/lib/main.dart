@@ -260,6 +260,8 @@ class L10n {
     "field.videoBitrate": ["بیت‌ریت ویدیو", "Video bitrate"],
     "field.mouse": ["نشانگر ماوس", "Mouse pointer"],
     "mouse.capture": ["در ضبط دیده شود", "Show in recording"],
+    "field.windowLock": ["قفل پنجره", "Window lock"],
+    "windowLock.caption": ["از کوچک شدن پنجره جلوگیری شود", "Stops the window from being minimized"],
     "card.audio": ["صدا", "Audio"],
     "field.audioBitrate": ["بیت‌ریت صدا", "Audio bitrate"],
     "card.output": ["خروجی", "Output"],
@@ -376,17 +378,36 @@ class _RecorderPageState extends State<RecorderPage> {
 
   Future<void> _loadLang() async {
     var lang = AppLang.fa;
+    var lockWindow = true;
     try {
       final f = _settingsFile;
       if (await f.exists()) {
-        final m = RegExp(r'"lang"\s*:\s*"(fa|en)"')
-            .firstMatch(await f.readAsString());
+        final text = await f.readAsString();
+        final m = RegExp(r'"lang"\s*:\s*"(fa|en)"').firstMatch(text);
         if (m != null) {
           lang = m.group(1) == 'en' ? AppLang.en : AppLang.fa;
         }
+        final w = RegExp(r'"windowLock"\s*:\s*(true|false)').firstMatch(text);
+        if (w != null) {
+          lockWindow = w.group(1) == 'true';
+        }
       }
     } catch (_) {}
-    if (mounted) setState(() => _lang = lang);
+    if (mounted) {
+      setState(() {
+        _lang = lang;
+        _lockWindow = lockWindow;
+      });
+    }
+  }
+
+  Future<void> _saveSettings() async {
+    try {
+      final f = _settingsFile;
+      await f.parent.create(recursive: true);
+      await f.writeAsString(
+          '{"lang":"${_lang.name}","windowLock":$_lockWindow}');
+    } catch (_) {}
   }
 
   Future<void> _setTaskbarRecording(bool on) async {
@@ -398,11 +419,7 @@ class _RecorderPageState extends State<RecorderPage> {
   Future<void> _setLang(AppLang lang) async {
     if (lang == _lang) return;
     setState(() => _lang = lang);
-    try {
-      final f = _settingsFile;
-      await f.parent.create(recursive: true);
-      await f.writeAsString('{"lang":"${lang.name}"}');
-    } catch (_) {}
+    await _saveSettings();
   }
 
   final engine = EngineClient();
@@ -431,6 +448,7 @@ class _RecorderPageState extends State<RecorderPage> {
   int _audioKbps = 160;
   AudioMode _audioMode = AudioMode.app;
   bool _drawMouse = true;
+  bool _lockWindow = true;
   String? _outputDir;
 
   CableDevice? _cable;
@@ -683,6 +701,7 @@ class _RecorderPageState extends State<RecorderPage> {
         'video_kbps': _videoKbps,
         'audio_kbps': _audioKbps,
         'draw_mouse': _drawMouse,
+        'lock_window': !_screenMode && _lockWindow,
         'mute_output': false,
         if (outputPath.isNotEmpty) 'output_path': outputPath,
       });
@@ -1303,6 +1322,60 @@ class _RecorderPageState extends State<RecorderPage> {
               ),
             ],
           ),
+          if (!_screenMode) ...[
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                ExcludeSemantics(
+                  child: SizedBox(
+                      width: 120,
+                      child: Text(t('field.windowLock'),
+                          style: TextStyle(fontSize: 14, color: textDim))),
+                ),
+                MergeSemantics(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 42,
+                        height: 40,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          excludeFromSemantics: true,
+                          onTap: recording
+                              ? null
+                              : () {
+                                  setState(() => _lockWindow = !_lockWindow);
+                                  _saveSettings();
+                                },
+                          child: Center(
+                            child: _FocusOutline(
+                              radius: 10,
+                              child: Semantics(
+                                label: t('field.windowLock'),
+                                child: _Switch(
+                                  value: _lockWindow,
+                                  onChanged: recording
+                                      ? null
+                                      : (v) {
+                                          setState(() => _lockWindow = v);
+                                          _saveSettings();
+                                        },
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(t('windowLock.caption')
+                          ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
         ]);
 
     Widget buildAudioCard({required bool twoTileColumns}) => _card(children: [
