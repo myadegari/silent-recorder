@@ -7,6 +7,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:reicon_flutter/reicon_flutter.dart';
 
 import 'engine_client.dart';
+import 'update_checker.dart';
 
 /// Calls into the Windows runner (taskbar icon state).
 const MethodChannel _windowChannel = MethodChannel('silent_recorder/window');
@@ -239,6 +240,20 @@ class L10n {
     "msg.installStarted": ["نصب درایور شروع شد. تمامش کنید، ویندوز را ری‌استارت کنید و بعد «تشخیص دوباره» را بزنید.", "Driver install started. Finish it, restart Windows, then press \"Detect again\"."],
     "msg.installerMissing": ["فایل نصب درایور پیدا نشد. فایل VBCABLE_Setup_x64.exe را انتخاب کنید.", "Driver setup file not found. Choose VBCABLE_Setup_x64.exe."],
     "common.close": ["بستن", "Close"],
+    "common.cancel": ["لغو", "Cancel"],
+    "update.check": ["بررسی آپدیت", "Check for updates"],
+    "update.checkTooltip": ["بررسی نسخهٔ تازه‌تر", "Check for a newer version"],
+    "update.availableTitle": ["نسخهٔ تازه آماده است", "A new version is ready"],
+    "update.available": ["نسخهٔ تازه موجود است", "A new version is available"],
+    "update.download": ["دانلود و نصب", "Download and install"],
+    "update.later": ["بعداً", "Later"],
+    "update.downloading": ["در حال دانلود نسخهٔ تازه…", "Downloading the new version…"],
+    "update.installing": ["در حال شروع نصب‌کننده… برنامه بسته می‌شود.", "Starting the installer… the app will close."],
+    "update.current": ["برنامه به‌روز است.", "The app is up to date."],
+    "update.failed": ["بررسی آپدیت نشد", "Could not check for updates"],
+    "update.downloadFailed": ["دانلود آپدیت نشد", "Update download failed"],
+    "update.openPage": ["باز کردن صفحهٔ انتشار", "Open the release page"],
+    "update.dismiss": ["بستن", "Dismiss"],
     "loading": ["در حال آماده‌سازی…", "Getting ready…"],
     "engine.failed": ["موتور برنامه شروع نشد", "The engine did not start"],
     "engine.hint": ["فایل sr-engine.exe باید در همان پوشهٔ برنامه باشد. آن را کنار برنامه بگذارید و برنامه را دوباره باز کنید.", "sr-engine.exe must sit in the same folder as the app. Put it next to the app and open the app again."],
@@ -463,6 +478,14 @@ class _RecorderPageState extends State<RecorderPage> {
 
   DriverState _driver = const DriverState(kind: 'idle');
 
+  // Update check: null until the first check finishes. The banner
+  // only appears when a newer release exists; the manual button in
+  // the command bar reports "up to date" / failure as a message.
+  UpdateInfo? _update;
+  bool _updateDismissed = false;
+  bool _updateChecking = false;
+  double _updateProgress = -1;
+
   String? _message;
   bool _messageOk = true;
   StreamSubscription<Map<String, dynamic>>? _eventSub;
@@ -518,6 +541,70 @@ class _RecorderPageState extends State<RecorderPage> {
     await _refreshAll();
     if (mounted) setState(() => _loading = false);
     _startTimers();
+    // Quiet background check; failures stay silent here.
+    _checkUpdate(manual: false);
+  }
+
+  Future<void> _checkUpdate({required bool manual}) async {
+    if (_updateChecking) return;
+    setState(() => _updateChecking = true);
+    try {
+      final info = await checkForUpdate();
+      if (!mounted) return;
+      setState(() {
+        _updateChecking = false;
+        if (info != null) {
+          _update = info;
+          _updateDismissed = false;
+        } else if (manual) {
+          _message = t('update.current');
+          _messageOk = true;
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _updateChecking = false);
+      if (manual) {
+        setState(() {
+          _message = '${t('update.failed')}: $e';
+          _messageOk = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _downloadAndInstallUpdate() async {
+    final info = _update;
+    if (info == null || _recording) return;
+    if (info.downloadUrl.isEmpty) {
+      await openReleasePage(info);
+      return;
+    }
+    setState(() => _updateProgress = 0);
+    try {
+      final file = await downloadUpdate(info, onProgress: (p) {
+        if (!mounted) return;
+        setState(() => _updateProgress = p);
+      });
+      if (!mounted) return;
+      setState(() {
+        _updateProgress = -2;
+        _message = t('update.installing');
+        _messageOk = true;
+      });
+      // The installer replaces the app files, so close this process
+      // after starting it. Windows shows its own admin prompt.
+      await launchInstaller(file);
+      engine.shutdown();
+      exit(0);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _updateProgress = -1;
+        _message = '${t('update.downloadFailed')}: $e';
+        _messageOk = false;
+      });
+    }
   }
 
   void _startTimers() {
@@ -1245,6 +1332,60 @@ class _RecorderPageState extends State<RecorderPage> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildUpdateBanner() {
+    final info = _update;
+    if (info == null || _updateDismissed || _recording) {
+      return const SizedBox.shrink();
+    }
+    final downloading = _updateProgress >= 0;
+    final canDownload = info.downloadUrl.isNotEmpty;
+    final pct = _updateProgress > 1 ? 1.0 : _updateProgress;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: _infoBar(
+        Reicon.outline.download,
+        accent,
+        '${t('update.availableTitle')} — ${info.version}'
+        '${info.sizeBytes > 0 ? ' (${_fmtSize(info.sizeBytes)})' : ''}',
+        actions: [
+          if (!downloading)
+            ElevatedButton(
+              onPressed: _downloadAndInstallUpdate,
+              style: _primaryStyle,
+              child: Text(canDownload
+                  ? t('update.download')
+                  : t('update.openPage')),
+            ),
+          if (!downloading)
+            TextButton(
+              onPressed: () => setState(() => _updateDismissed = true),
+              style: _ghostStyle,
+              child: Text(t('update.later')),
+            ),
+          if (downloading)
+            SizedBox(
+              width: 140,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(t('update.downloading'), style: _captionDim),
+                  const SizedBox(height: 6),
+                  LinearProgressIndicator(
+                    value: pct >= 0 && pct <= 1 ? pct : null,
+                    color: accent,
+                  ),
+                ],
+              ),
+            ),
+        ],
+        onClose: downloading
+            ? null
+            : () => setState(() => _updateDismissed = true),
       ),
     );
   }
@@ -2011,6 +2152,7 @@ class _RecorderPageState extends State<RecorderPage> {
                     ),
                   ),
           ),
+          _buildUpdateBanner(),
           Row(
             children: [
               // Live status for screen readers. The label changes only when
@@ -2045,9 +2187,27 @@ class _RecorderPageState extends State<RecorderPage> {
                 ),
               ),
               const Spacer(),
+              Tooltip(
+                message: t('update.checkTooltip'),
+                child: IconButton(
+                  onPressed: _updateChecking || _recording
+                      ? null
+                      : () => _checkUpdate(manual: true),
+                  icon: _updateChecking
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                              color: accent, strokeWidth: 2))
+                      : _Reicon(Reicon.outline.refresh,
+                          size: 17, color: textDim),
+                  tooltip: t('update.check'),
+                  style: _ghostStyle,
+                ),
+              ),
+              const SizedBox(width: 8),
               _langSwitch(),
-              const SizedBox(width: 16),
-              const _ShortcutHint(keys: ['Ctrl', 'Enter']),
+
               const SizedBox(width: 16),
               Tooltip(
                 message: _recording
@@ -2278,61 +2438,3 @@ class _StatusDotState extends State<_StatusDot>
     );
   }
 }
-/// Inline keyboard shortcut hint, Raycast-style keycaps: small hairline
-/// chips with a 5px radius. Always laid out left-to-right so "Ctrl + Enter"
-/// reads correctly inside the RTL page.
-class _ShortcutHint extends StatelessWidget {
-  const _ShortcutHint({required this.keys});
-
-  final List<String> keys;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    return Directionality(
-      textDirection: TextDirection.ltr,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < keys.length; i++) ...[
-            if (i > 0)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text('+',
-                    style: TextStyle(color: palette.textFaint, fontSize: 11)),
-              ),
-            _Keycap(keys[i]),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _Keycap extends StatelessWidget {
-  const _Keycap(this.label);
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    return Container(
-      height: 22,
-      padding: const EdgeInsets.symmetric(horizontal: 7),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: palette.card,
-        borderRadius: BorderRadius.circular(5),
-        border: Border.all(color: palette.hairline),
-      ),
-      child: Text(label,
-          style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              color: palette.textDim,
-              height: 1.0)),
-    );
-  }
-}
-
