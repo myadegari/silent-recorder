@@ -2,12 +2,16 @@
 //! into one ffmpeg process.
 //!
 //! Video path: Windows.Graphics.Capture takes frames from the window's own
-//! composited output, not from screen pixels. Moving or covering the
-//! window does not change the recording; minimizing does — Windows stops
-//! composing a minimized window's frames, so the optional window lock
-//! (see `win::MinimizeLock`) keeps the recorded window restored while a
-//! window recording runs. Frames arrive as packed BGRA rows on a named
-//! pipe, which ffmpeg reads as rawvideo.
+//! composited output, not from screen pixels. Covering the window does
+//! not change the recording. In window mode the window is maximized for
+//! the recording (`win::MaximizeGuard`); any later size change is handled
+//! by the capture layer and the pipe writer, so the picture never tears.
+//! Minimizing stops the frames, so the optional minimize lock (see
+//! `win::MinimizeLock`) keeps the recorded window restored while a window
+//! recording runs. Frames arrive as packed BGRA rows on a named pipe,
+//! which ffmpeg reads as rawvideo. If a frame arrives at a different
+//! size, the pipe writer below scales it or pads it to the fixed output
+//! size, so the picture never tears.
 //! Audio path: the capture library taps only the chosen process tree, so
 //! other apps never reach the recording. ffmpeg receives raw s16le PCM on
 //! stdin and muxes it with the H.264 video.
@@ -63,6 +67,8 @@ pub struct ActiveRecording {
     stop_flag: Arc<AtomicBool>,
     audio_thread: Option<std::thread::JoinHandle<()>>,
     mute_guard: Option<OutputMuteGuard>,
+    /// Keeps the recorded window maximized at one fixed capture size.
+    maximize_guard: Option<crate::win::MaximizeGuard>,
     /// Keeps the recorded window restored; released when recording ends.
     minimize_lock: Option<crate::win::MinimizeLock>,
     stderr_tail: Arc<std::sync::Mutex<Vec<String>>>,
@@ -96,6 +102,70 @@ fn ffmpeg_path() -> PathBuf {
     PathBuf::from("ffmpeg")
 }
 
+fn fixed_pipe_size(frame_w: u32, frame_h: u32) -> (u32, u32) {
+    ((frame_w.max(2) / 2) * 2, (frame_h.max(2) / 2) * 2)
+}
+
+/// Fit one BGRA frame into the fixed pipe size.
+///
+/// The normal path (same size) copies the rows out. A larger frame is
+/// scaled down to fit inside the fixed size and centered, with black
+/// padding. A smaller frame is centered without scaling. Padding uses
+/// zero, which is transparent black in BGRA and reads as black in
+/// ffmpeg's yuv420p conversion.
+///
+/// A frame with zero size or a short buffer returns `None`. The writer
+/// skips only such a broken frame; a valid frame of any other size is
+/// always fitted and written.
+fn fit_frame_to_fixed(
+    src_w: u32,
+    src_h: u32,
+    src_bgra: &[u8],
+    dst_w: u32,
+    dst_h: u32,
+    out: &mut [u8],
+) -> Option<()> {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return None;
+    }
+    let src_stride = src_w as usize * 4;
+    let need = src_stride.checked_mul(src_h as usize)?;
+    if src_bgra.len() < need || out.len() < dst_w as usize * 4 * dst_h as usize {
+        return None;
+    }
+    let dst_stride = dst_w as usize * 4;
+    out.fill(0);
+    if src_w == dst_w && src_h == dst_h {
+        out[..need].copy_from_slice(&src_bgra[..need]);
+        return Some(());
+    }
+    // Fit inside without changing the aspect ratio. f64 avoids integer
+    // overflow on very large frames.
+    let scale = (dst_w as f64 / src_w as f64)
+        .min(dst_h as f64 / src_h as f64)
+        .min(1.0);
+    let fit_w = ((src_w as f64 * scale).round() as i64).max(1) as u32;
+    let fit_h = ((src_h as f64 * scale).round() as i64).max(1) as u32;
+    let fit_w = fit_w.min(dst_w);
+    let fit_h = fit_h.min(dst_h);
+    let off_x = ((dst_w - fit_w) / 2) as usize;
+    let off_y = ((dst_h - fit_h) / 2) as usize;
+    for dy in 0..fit_h as usize {
+        // Nearest neighbor by center mapping. When scale is 1 this is
+        // an exact row copy for a smaller frame.
+        let sy = (((dy as f64 + 0.5) / scale).floor() as i64).min(src_h as i64 - 1).max(0) as usize;
+        let src_row = sy * src_stride;
+        let dst_row = (off_y + dy) * dst_stride + off_x * 4;
+        for dx in 0..fit_w as usize {
+            let sx = (((dx as f64 + 0.5) / scale).floor() as i64).min(src_w as i64 - 1).max(0) as usize;
+            let s = src_row + sx * 4;
+            let d = dst_row + dx * 4;
+            out[d..d + 4].copy_from_slice(&src_bgra[s..s + 4]);
+        }
+    }
+    Some(())
+}
+
 /// Make a relative output name land in %USERPROFILE%\Videos\SilentRecorder.
 fn absolute_output(raw: &str) -> PathBuf {
     let p = PathBuf::from(raw);
@@ -123,8 +193,7 @@ pub fn build_args(s: &Settings, has_audio: bool, frame_w: u32, frame_h: u32, pip
         a.push(v.into());
     }
     // Window frames: raw BGRA from the capture pipe.
-    let fw = (frame_w.max(2) / 2) * 2;
-    let fh = (frame_h.max(2) / 2) * 2;
+    let (fw, fh) = fixed_pipe_size(frame_w, frame_h);
     for v in [
         "-f",
         "rawvideo",
@@ -319,6 +388,22 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
 
     // One capture session for the whole recording. Frames go to a channel;
     // a writer thread below forwards them to ffmpeg's video pipe.
+    //
+    // Window mode: maximize the window first. The capture starts at
+    // the maximized size. If the window later changes size (drag to
+    // another monitor, restore, resize), the capture layer crops and
+    // recreates its pool at the new size, and the pipe writer below
+    // fits every frame into the one fixed output size. So the picture
+    // stays clean at any size, and the maximize is only there so the
+    // recording starts big instead of small with black bars.
+    #[cfg(windows)]
+    let maximize_guard = if settings.source_kind == "window" {
+        crate::win::MaximizeGuard::engage(settings.hwnd)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let maximize_guard: Option<crate::win::MaximizeGuard> = None;
     let (frame_tx, frame_rx) =
         std::sync::mpsc::sync_channel::<crate::wgc::CapturedFrame>(8);
     #[cfg(windows)]
@@ -396,11 +481,14 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         });
     }
 
-    // Writer thread: pipe connect, then cropped BGRA frames ffmpeg input 0.
+    // Writer thread: pipe connect, then fixed-size BGRA frames for ffmpeg
+    // input 0. Frames that arrive at a different size (the guard lost a
+    // race, or the window moved to a monitor with another work area)
+    // are scaled or padded to the fixed pipe size, never dropped and
+    // never cropped.
     #[cfg(windows)]
     let writer_thread = Some({
-        let fw = (frame_w.max(2) / 2) * 2;
-        let fh = (frame_h.max(2) / 2) * 2;
+        let (fw, fh) = fixed_pipe_size(frame_w, frame_h);
         // Connect here (blocks until ffmpeg opens its end), then hand the
         // raw handle to the writer thread. PipeServer must not be dropped
         // twice, so forget it and let the File own the handle.
@@ -420,18 +508,10 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
             };
             let mut buf = vec![0u8; fw as usize * 4 * fh as usize];
             while let Ok(frame) = frame_rx.recv() {
-                if frame.width < fw || frame.height < fh {
+                if fit_frame_to_fixed(frame.width, frame.height, &frame.bgra, fw, fh, &mut buf)
+                    .is_none()
+                {
                     continue;
-                }
-                let row_src = frame.width as usize * 4;
-                let row_dst = fw as usize * 4;
-                for row in 0..fh as usize {
-                    let src_off = row * row_src;
-                    let dst_off = row * row_dst;
-                    if src_off + row_dst <= frame.bgra.len() {
-                        buf[dst_off..dst_off + row_dst]
-                            .copy_from_slice(&frame.bgra[src_off..src_off + row_dst]);
-                    }
                 }
                 if file.write_all(&buf).is_err() {
                     break;
@@ -495,6 +575,7 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         stop_flag,
         audio_thread,
         mute_guard,
+        maximize_guard,
         minimize_lock,
         stderr_tail: tail,
         capture,
@@ -543,6 +624,9 @@ pub fn stop(rec: &mut ActiveRecording) -> Result<String, String> {
     if let Some(mut lock) = rec.minimize_lock.take() {
         lock.release();
     }
+    if let Some(mut guard) = rec.maximize_guard.take() {
+        guard.release();
+    }
     Ok(rec.output_path.clone())
 }
 
@@ -570,9 +654,13 @@ impl ActiveRecording {
 impl Drop for ActiveRecording {
     fn drop(&mut self) {
         // A recording dropped without `stop()` (error paths) must still
-        // give the recorded window its minimize box back.
+        // give the recorded window its minimize box and its original
+        // placement back.
         if let Some(mut lock) = self.minimize_lock.take() {
             lock.release();
+        }
+        if let Some(mut guard) = self.maximize_guard.take() {
+            guard.release();
         }
     }
 }
@@ -649,5 +737,50 @@ mod tests {
         assert!(!joined.contains("-draw_mouse"), "joined: {joined}");
         assert!(!joined.contains("s16le"));
         assert!(!joined.contains("aac"));
+    }
+
+    fn px(buf: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * w + x) * 4) as usize;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    }
+
+    #[test]
+    fn fit_same_size_copies_rows() {
+        let src = [0, 0, 255, 255, 0, 255, 0, 255];
+        let mut out = vec![9u8; 8];
+        fit_frame_to_fixed(2, 1, &src, 2, 1, &mut out).unwrap();
+        assert_eq!(px(&out, 2, 0, 0), [0, 0, 255, 255]);
+        assert_eq!(px(&out, 2, 1, 0), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn fit_smaller_frame_is_centered_with_black_pad() {
+        let src = [0, 0, 255, 255, 0, 255, 0, 255];
+        let mut out = vec![9u8; 4 * 4 * 4];
+        fit_frame_to_fixed(2, 1, &src, 4, 4, &mut out).unwrap();
+        assert_eq!(px(&out, 4, 0, 0), [0, 0, 0, 0]);
+        assert_eq!(px(&out, 4, 1, 1), [0, 0, 255, 255]);
+        assert_eq!(px(&out, 4, 2, 1), [0, 255, 0, 255]);
+        assert_eq!(px(&out, 4, 3, 3), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn fit_larger_frame_scales_down_to_fixed_size() {
+        let mut src = Vec::new();
+        for _y in 0..4 {
+            for x in 0..8 {
+                if x < 4 {
+                    src.extend_from_slice(&[0, 0, 255, 255]);
+                } else {
+                    src.extend_from_slice(&[0, 255, 0, 255]);
+                }
+            }
+        }
+        let mut out = vec![0u8; 4 * 2 * 4];
+        fit_frame_to_fixed(8, 4, &src, 4, 2, &mut out).unwrap();
+        assert_eq!(px(&out, 4, 0, 0), [0, 0, 255, 255]);
+        assert_eq!(px(&out, 4, 1, 0), [0, 0, 255, 255]);
+        assert_eq!(px(&out, 4, 2, 0), [0, 255, 0, 255]);
+        assert_eq!(px(&out, 4, 3, 1), [0, 255, 0, 255]);
     }
 }

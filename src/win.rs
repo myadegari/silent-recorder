@@ -1,5 +1,5 @@
-//! Windows helpers used by the recorder: window list, minimize lock and
-//! output mute guard.
+//! Windows helpers used by the recorder: window list, maximize guard,
+//! minimize lock and output mute guard.
 
 #[cfg(windows)]
 use windows::core::*;
@@ -7,6 +7,8 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 #[cfg(windows)]
 use windows::Win32::Graphics::Dwm::*;
+#[cfg(windows)]
+use windows::Win32::Graphics::Gdi::*;
 #[cfg(windows)]
 use windows::Win32::Media::Audio::*;
 #[cfg(windows)]
@@ -636,6 +638,213 @@ pub fn play_tone_to_device(device_id: &str, seconds: f32) -> std::result::Result
         let _ = client.Stop();
     }
     Ok(())
+}
+
+/// Keeps one recorded window maximized while it is recorded.
+///
+/// Engage: save the placement, then maximize the window on the
+/// monitor it is on now. While running, if the window is no longer
+/// maximized — restored, or resized by an outside `SetWindowPos`
+/// while staying "zoomed" — send `SW_RESTORE` then `SW_MAXIMIZE`.
+/// `SW_MAXIMIZE` alone does nothing on an already-maximized window
+/// (measured), so the toggle is what puts the right maximized
+/// rectangle back, on whatever monitor the window is on now. No
+/// monitor or rectangle math is needed here: Windows knows that
+/// rectangle, and the capture/pipe path copes with any frame size
+/// in between.
+///
+/// The watcher only acts on a settled rectangle (two reads 30 ms
+/// apart agree), so it does not fight a drag or resize in progress.
+/// After any successful re-maximize, the settled rectangle becomes
+/// the new expected one, so a legitimate move to another monitor —
+/// where Windows itself re-maximizes at the new size — is adopted,
+/// not fought.
+///
+/// A minimized window is left alone; the minimize lock owns that.
+/// On release the saved placement is put back, so the window returns
+/// to the size, monitor, and minimized/maximized state it had when
+/// recording started.
+pub struct MaximizeGuard {
+    hwnd: isize,
+    original: WINDOWPLACEMENT,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+fn window_rect(handle: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(handle, &mut rect) }.ok()?;
+    Some(rect)
+}
+
+#[cfg(windows)]
+fn rects_close(a: &RECT, b: &RECT) -> bool {
+    let tol = 8;
+    (a.left - b.left).abs() <= tol
+        && (a.top - b.top).abs() <= tol
+        && (a.right - b.right).abs() <= tol
+        && (a.bottom - b.bottom).abs() <= tol
+}
+
+/// The settled window rectangle: two reads a short time apart that
+/// agree. A drag or shell resize moves between reads, so `None`
+/// means "still moving, do nothing".
+#[cfg(windows)]
+fn rect_settled(handle: HWND) -> Option<RECT> {
+    let first = window_rect(handle)?;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let second = window_rect(handle)?;
+    if rects_close(&first, &second) {
+        Some(second)
+    } else {
+        None
+    }
+}
+
+/// Maximizes `handle` the reliable way and waits briefly for it.
+/// `SW_RESTORE` first matters when the window is already (wrongly)
+/// maximized: `SW_MAXIMIZE` alone is then a no-op. Returns true when
+/// the window is zoomed afterwards.
+#[cfg(windows)]
+fn remaximize(handle: HWND) -> bool {
+    unsafe {
+        let _ = ShowWindowAsync(handle, SW_RESTORE);
+        let _ = ShowWindowAsync(handle, SW_MAXIMIZE);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while std::time::Instant::now() < deadline {
+        let done = unsafe { IsZoomed(handle) }.as_bool()
+            && !unsafe { IsIconic(handle) }.as_bool();
+        if done {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    unsafe { IsZoomed(handle) }.as_bool()
+}
+
+impl MaximizeGuard {
+    /// Maximizes `hwnd` and starts guarding it. Returns `None` when
+    /// the window is gone, so a closed or reused handle is never
+    /// maximized.
+    pub fn engage(hwnd: isize) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let handle = HWND(hwnd as *mut core::ffi::c_void);
+            if hwnd == 0 || !unsafe { IsWindow(handle) }.as_bool() {
+                return None;
+            }
+            let mut original = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetWindowPlacement(handle, &mut original) }.is_err() {
+                return None;
+            }
+            // A window that refuses to maximize (fixed size, own
+            // policy) is still recorded: the watcher keeps asking at
+            // a slow rate and the capture/pipe path copes with any size.
+            let _ = remaximize(handle);
+            if !unsafe { IsWindow(handle) }.as_bool() {
+                return None;
+            }
+            let mut expected = rect_settled(handle);
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let thread_stop = stop.clone();
+            let watch_hwnd = hwnd;
+            let thread = std::thread::spawn(move || {
+                use std::sync::atomic::Ordering;
+                let handle = HWND(watch_hwnd as *mut core::ffi::c_void);
+                let mut last_try = std::time::Instant::now();
+                while !thread_stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    if thread_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if !unsafe { IsWindow(handle) }.as_bool() {
+                        break;
+                    }
+                    if unsafe { IsIconic(handle) }.as_bool() {
+                        continue;
+                    }
+                    let zoomed = unsafe { IsZoomed(handle) }.as_bool();
+                    let cur = match rect_settled(handle) {
+                        Some(r) => r,
+                        None => continue,
+                    };
+                    if !zoomed {
+                        // Restored by the user or the app.
+                        if last_try.elapsed() >= std::time::Duration::from_millis(500) {
+                            last_try = std::time::Instant::now();
+                            if remaximize(handle) {
+                                if let Some(r) = rect_settled(handle) {
+                                    expected = Some(r);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    match expected {
+                        None => {
+                            expected = Some(cur);
+                        }
+                        Some(exp) if rects_close(&cur, &exp) => {}
+                        Some(_) => {
+                            // Zoomed but settled at a different size:
+                            // an outside resize, or Windows put the
+                            // window maximized on a new monitor. The
+                            // toggle fixes the first case and is a
+                            // no-op on the second (Windows already put
+                            // it right, so the landed rectangle is the
+                            // new expected one either way).
+                            if last_try.elapsed() >= std::time::Duration::from_millis(500) {
+                                last_try = std::time::Instant::now();
+                                if remaximize(handle) {
+                                    if let Some(r) = rect_settled(handle) {
+                                        expected = Some(r);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            Some(Self {
+                hwnd,
+                original,
+                stop,
+                thread: Some(thread),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = hwnd;
+            None
+        }
+    }
+
+    /// Stops the watcher and puts the original placement back.
+    pub fn release(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        #[cfg(windows)]
+        {
+            let handle = HWND(self.hwnd as *mut core::ffi::c_void);
+            if unsafe { IsWindow(handle) }.as_bool() {
+                let _ = unsafe { SetWindowPlacement(handle, &self.original) };
+            }
+        }
+    }
+}
+
+impl Drop for MaximizeGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 /// Keeps one recorded window from staying minimized.

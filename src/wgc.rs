@@ -274,17 +274,91 @@ where
             .map_err(|e| format!("StartCapture failed: {e}"))?;
 
         // 4. Poll frames until stopped. New frames are forwarded as they
-        // arrive; when the window is static the last frame is re-sent at
-        // the target rate so the output keeps a steady timeline.
+        //    arrive; when the window is static the last frame is re-sent at
+        //    the target rate so the output keeps a steady timeline.
+        //
+        // Resize handling: the pool texture keeps the capture-start size
+        // until it is recreated, while the frame's ContentSize reports the
+        // real, current window size (measured: texture stays
+        // 1920x1032 while ContentSize becomes 684x434 after a shrink).
+        // Reading only the texture would copy the stale large surface:
+        // the fresh picture at top-left and garbage or stretched pixels
+        // beyond it. Two defences, both needed:
+        //  a. Crop each frame to its ContentSize before handing it on, so
+        //     the downstream fixed-size fit sees the true size and the
+        //     valid picture only.
+        //  b. Recreate the pool at a new ContentSize once it has settled
+        //     (300 ms), so the texture size matches again and the ride
+        //     back to the full size is exact. The frame pulled in the
+        //     same pass as the recreate is dropped (see below).
+        // Growing past the pool size also reports the smaller ContentSize
+        // until the recreate, because WGC cannot write beyond the pool
+        // surface; the crop keeps that clipped picture clean (no mosaic),
+        // and the recreate then restores the full window.
         let interval = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
         let mut last: Option<CapturedFrame> = None;
         let mut last_sent = Instant::now();
         let mut deadline = Instant::now() + Duration::from_secs(10);
+        let mut pool_size = (cap_w, cap_h);
+        let mut pending_size: Option<(u32, u32)> = None;
+        let mut pending_since: Option<Instant> = None;
         while !stop.load(Ordering::Relaxed) {
             match pool.TryGetNextFrame() {
                 Ok(frame) => {
                     deadline = Instant::now() + Duration::from_secs(10);
-                    if let Ok(captured) = read_frame(&frame, &d3d_device, &d3d_context) {
+                    let content_size = frame.ContentSize().ok().and_then(|s| {
+                        if s.Width > 0 && s.Height > 0 {
+                            Some((s.Width as u32, s.Height as u32))
+                        } else {
+                            None
+                        }
+                    });
+                    // Recreate the pool once a new ContentSize has
+                    // settled (300 ms without flipping). Recreation swaps
+                    // the pool surfaces under the frame just pulled, so
+                    // that frame is dropped and the next frames arrive
+                    // at the new size. Every frame is still cropped to
+                    // ContentSize below, so recreation is a recovery to
+                    // the full new size, not the safety net.
+                    match content_size {
+                        Some(sz) if sz != pool_size => {
+                            if pending_size != Some(sz) {
+                                pending_size = Some(sz);
+                                pending_since = Some(Instant::now());
+                            }
+                        }
+                        Some(_) => {
+                            pending_size = None;
+                            pending_since = None;
+                        }
+                        None => {}
+                    }
+                    let mut recreated = false;
+                    if let Some(sz) = pending_size {
+                        if pending_since.map(|t| t.elapsed() >= Duration::from_millis(300)).unwrap_or(false) {
+                            let new_size = windows::Graphics::SizeInt32 {
+                                Width: sz.0 as i32,
+                                Height: sz.1 as i32,
+                            };
+                            if pool.Recreate(&direct3d_device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, new_size).is_ok() {
+                                pool_size = sz;
+                                recreated = true;
+                            }
+                            pending_size = None;
+                            pending_since = None;
+                            // The re-sent last frame may carry the cropped
+                            // old size; drop it so no stale size rides on.
+                            last = None;
+                        }
+                    }
+                    // A frame pulled in the same pass as a pool recreate
+                    // may reference a swapped surface; drop it. The
+                    // re-sent `last` is cleared too, so no stale size
+                    // rides on. Next frames arrive at the new size.
+                    if recreated {
+                        continue;
+                    }
+                    if let Ok(captured) = read_frame(&frame, &d3d_device, &d3d_context, content_size) {
                         last = Some(CapturedFrame {
                             width: captured.width,
                             height: captured.height,
@@ -320,11 +394,21 @@ where
 }
 
 /// Copies one D3D11 frame into packed BGRA rows.
+///
+/// `content_size` is the frame's `ContentSize()`: the real size of the
+/// captured picture. The pool texture can be larger than it (the pool
+/// keeps its capture-start size across a shrink) or, after a grow,
+/// the texture is still the old size while the picture wants more.
+/// Only pixels inside `ContentSize` are valid; the rest of the surface
+/// is stale pool memory. So the copy is clamped to
+/// `min(texture, content)` and the returned frame reports that clamped
+/// size. Without a content size the whole texture is copied.
 #[cfg(windows)]
 unsafe fn read_frame(
     frame: &Direct3D11CaptureFrame,
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
+    content_size: Option<(u32, u32)>,
 ) -> std::result::Result<CapturedFrame, String> {
     unsafe {
         let surface: IDirect3DSurface = frame
@@ -339,11 +423,15 @@ unsafe fn read_frame(
 
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         texture.GetDesc(&mut desc);
-        let width = desc.Width;
-        let height = desc.Height;
-        if width == 0 || height == 0 {
+        let tex_w = desc.Width;
+        let tex_h = desc.Height;
+        if tex_w == 0 || tex_h == 0 {
             return Err("empty frame".into());
         }
+        let (width, height) = match content_size {
+            Some((cw, ch)) => (tex_w.min(cw), tex_h.min(ch)),
+            None => (tex_w, tex_h),
+        };
 
         let mut staging_desc = desc;
         staging_desc.Usage = D3D11_USAGE_STAGING;
