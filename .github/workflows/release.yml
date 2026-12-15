@@ -10,6 +10,11 @@ name: Build and release
 # before building, so a tag push can never ship mismatched versions.
 # Change the version in one place only: the tag. Local builds keep
 # whatever is in the files.
+#
+# Tool versions are pinned below so a build never changes silently
+# when a tool releases an update: Flutter 3.50.3, Rust 1.100.1,
+# ffmpeg 9.1.0, Inno Setup 6.7.1. Bump them deliberately, one at a
+# time, and re-run the tag build to confirm the result.
 
 on:
   push:
@@ -56,9 +61,10 @@ jobs:
           Save-Utf8 'installer/silent-recorder.iss' $iss
           Write-Host "stamped version $v (build $build)"
 
-      - name: Set up Rust (stable, MSVC)
-        uses: dtolnay/rust-toolchain@stable
+      - name: Set up Rust (pinned, MSVC)
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: '1.100.1'
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Rust build
@@ -70,9 +76,10 @@ jobs:
         shell: pwsh
         run: cargo build --release --target x86_64-pc-windows-msvc
 
-      - name: Set up Flutter (stable)
+      - name: Set up Flutter (pinned)
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.50.3'
           channel: stable
           cache: true
 
@@ -83,10 +90,10 @@ jobs:
           flutter pub get
           flutter build windows --release
 
-      - name: Get ffmpeg
+      - name: Get ffmpeg (pinned)
         shell: pwsh
         run: |
-          choco install ffmpeg -y --no-progress
+          choco install ffmpeg -y --no-progress --version=9.1.0
           New-Item -ItemType Directory -Force -Path "dist/flutter/binaries" | Out-Null
           Copy-Item (Get-Command ffmpeg.exe).Source "dist/flutter/binaries/ffmpeg.exe" -Force
 
@@ -96,9 +103,9 @@ jobs:
           Copy-Item "flutter_app/build/windows/x64/runner/Release/*" "dist/flutter/" -Recurse -Force
           Copy-Item "target/x86_64-pc-windows-msvc/release/sr-engine.exe" "dist/flutter/sr-engine.exe" -Force
 
-      - name: Set up Inno Setup
+      - name: Set up Inno Setup (pinned)
         shell: pwsh
-        run: choco install innosetup -y --no-progress
+        run: choco install innosetup -y --no-progress --version=6.7.1
 
       - name: Build the installer
         shell: pwsh
