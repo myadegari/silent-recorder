@@ -1,6 +1,6 @@
 [package]
 name = "silent-recorder"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Rust engine for Silent Recorder (Flutter UI, window/screen WGC capture, per-app audio)"
 
