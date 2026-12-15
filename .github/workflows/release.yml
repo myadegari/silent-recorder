@@ -42,17 +42,17 @@ jobs:
             [System.IO.File]::WriteAllText((Join-Path (Get-Location) $path), $text, (New-Object System.Text.UTF8Encoding($false)))
           }
           $cargo = Get-Content Cargo.toml -Raw
-          $cargo = $cargo -replace '(?m)^version = ".*"', "version = \"$v\""
+          $cargo = $cargo -replace '(?m)^version = ".*"', ('version = "' + $v + '"')
           Save-Utf8 'Cargo.toml' $cargo
           $pub = Get-Content flutter_app/pubspec.yaml -Raw
-          $pub = $pub -replace '(?m)^version: .*', "version: $v+$build"
+          $pub = $pub -replace '(?m)^version: .*', ('version: ' + $v + '+' + $build)
           Save-Utf8 'flutter_app/pubspec.yaml' $pub
           $dart = Get-Content flutter_app/lib/update_checker.dart -Raw
           $dart = $dart -replace "const String appVersion = '.*';", "const String appVersion = '$v';"
           Save-Utf8 'flutter_app/lib/update_checker.dart' $dart
           $iss = Get-Content installer/silent-recorder.iss -Raw
-          $iss = $iss -replace '#define MyAppVersion ".*"', "#define MyAppVersion \"$v\""
-          $iss = $iss -replace 'VersionInfoVersion=[0-9.]+', "VersionInfoVersion=$v.0"
+          $iss = $iss -replace '#define MyAppVersion ".*"', ('#define MyAppVersion "' + $v + '"')
+          $iss = $iss -replace 'VersionInfoVersion=[0-9.]+', ('VersionInfoVersion=' + $v + '.0')
           Save-Utf8 'installer/silent-recorder.iss' $iss
           Write-Host "stamped version $v (build $build)"
 
