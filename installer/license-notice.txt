@@ -1,9 +1,11 @@
 Silent Recorder
 ===============
 
-GPL-compatible open source recorder. It needs ffmpeg (bundled in the
-"binaries" folder) to write H.264 MP4 files. ffmpeg is licensed under the
-LGPL/GPL; see https://ffmpeg.org for details.
+Silent Recorder is open source software released under the MIT License;
+see the project's LICENSE file for details. It needs ffmpeg (bundled in
+the "binaries" folder) to write H.264 MP4 files. ffmpeg is a separate
+program with its own license (LGPL/GPL); see https://ffmpeg.org for
+details.
 
 Optional dependency: VB-CABLE
 ------------------------------
