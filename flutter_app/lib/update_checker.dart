@@ -12,7 +12,7 @@ import 'dart:io';
 
 /// Current app version. Bump together with Cargo.toml and the
 /// installer script version.
-const String appVersion = '0.2.1';
+const String appVersion = '0.2.2';
 
 const String _repo = 'myadegari/silent-recorder';
 const String _assetName = 'SilentRecorder-Setup.exe';

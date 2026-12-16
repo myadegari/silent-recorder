@@ -6,14 +6,14 @@
 
 #define MyAppName "Silent Recorder"
 #define MyAppExe "silent_recorder_ui.exe"
-#define MyAppVersion "0.2.1"
+#define MyAppVersion "0.2.2"
 
 [Setup]
 AppId={{8F3A2C41-6D5E-4B92-A7C1-3E9D0F5B2746}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-; Show 0.2.1 in the setup file's Windows version information (FileVersion previously empty).
-VersionInfoVersion=0.2.1.0
+; Show 0.2.2 in the setup file's Windows version information (FileVersion previously empty).
+VersionInfoVersion=0.2.2.0
 AppPublisher=Silent Recorder
 DefaultDirName={autopf}\SilentRecorder
 DefaultGroupName=Silent Recorder

@@ -95,7 +95,14 @@ jobs:
         run: |
           choco install ffmpeg -y --no-progress --version=9.1.0
           New-Item -ItemType Directory -Force -Path "dist/flutter/binaries" | Out-Null
-          Copy-Item (Get-Command ffmpeg.exe).Source "dist/flutter/binaries/ffmpeg.exe" -Force
+          # Copy the real ffmpeg.exe from the package, not the Chocolatey
+          # shim (a tiny launcher that only works on machines with Chocolatey).
+          $ff = Get-ChildItem 'C:\ProgramData\chocolatey\lib\ffmpeg\tools' -Recurse -Filter 'ffmpeg.exe' |
+            Where-Object { $_.Length -gt 50MB } | Select-Object -First 1
+          if (-not $ff) { throw 'real ffmpeg.exe not found in the Chocolatey package' }
+          Copy-Item $ff.FullName "dist/flutter/binaries/ffmpeg.exe" -Force
+          if ((Get-Item "dist/flutter/binaries/ffmpeg.exe").Length -lt 50MB) { throw 'bundled ffmpeg.exe is too small' }
+          Write-Host "bundled ffmpeg $($ff.FullName) ($([math]::Round($ff.Length / 1MB)) MB)"
 
       - name: Assemble the app folder
         shell: pwsh
