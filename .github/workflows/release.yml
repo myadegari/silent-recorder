@@ -15,6 +15,8 @@ name: Build and release
 # when a tool releases an update: Flutter 3.50.3, Rust 1.100.1,
 # ffmpeg 9.1.0, Inno Setup 6.7.1. Bump them deliberately, one at a
 # time, and re-run the tag build to confirm the result.
+# The bundled ffmpeg.exe is also pinned by its SHA256 hash, so a change
+# in the package fails the build instead of shipping a different binary.
 
 on:
   push:
@@ -101,8 +103,15 @@ jobs:
             Where-Object { $_.Length -gt 50MB } | Select-Object -First 1
           if (-not $ff) { throw 'real ffmpeg.exe not found in the Chocolatey package' }
           Copy-Item $ff.FullName "dist/flutter/binaries/ffmpeg.exe" -Force
-          if ((Get-Item "dist/flutter/binaries/ffmpeg.exe").Length -lt 50MB) { throw 'bundled ffmpeg.exe is too small' }
-          Write-Host "bundled ffmpeg $($ff.FullName) ($([math]::Round($ff.Length / 1MB)) MB)"
+          $out = Get-Item "dist/flutter/binaries/ffmpeg.exe"
+          if ($out.Length -lt 50MB) { throw 'bundled ffmpeg.exe is too small' }
+          # SHA256 of ffmpeg.exe from the ffmpeg 9.1.0 Chocolatey package.
+          $expected = 'ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07'
+          $actual = (Get-FileHash $out.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "bundled ffmpeg.exe hash mismatch: expected $expected, got $actual"
+          }
+          Write-Host "bundled ffmpeg $($ff.FullName) ($([math]::Round($out.Length / 1MB)) MB) sha256 $actual"
 
       - name: Assemble the app folder
         shell: pwsh
