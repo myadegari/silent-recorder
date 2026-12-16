@@ -466,6 +466,15 @@ class _RecorderPageState extends State<RecorderPage> {
   bool _lockWindow = true;
   String? _outputDir;
 
+  /// Default output folder shown before the user picks one. Matches the
+  /// engine fallback: %USERPROFILE%\Videos\SilentRecorder.
+  static String get _defaultOutputDir {
+    final base = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        Directory.current.path;
+    return '$base\\Videos\\SilentRecorder';
+  }
+
   CableDevice? _cable;
   RoutingInfo? _routing;
   bool _routed = false;
@@ -1553,7 +1562,7 @@ class _RecorderPageState extends State<RecorderPage> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  _outputDir ?? r'C:\Users\mehyad\Videos\SilentRecorder',
+                  _outputDir ?? _defaultOutputDir,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: _captionDim,
