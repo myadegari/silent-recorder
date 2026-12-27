@@ -14,7 +14,9 @@
 //! size, so the picture never tears.
 //! Audio path: the capture library taps only the chosen process tree, so
 //! other apps never reach the recording. ffmpeg receives raw s16le PCM on
-//! stdin and muxes it with the H.264 video.
+//! stdin and muxes it with the H.264 video. In "app_mic" mode the default
+//! microphone runs in parallel (WASAPI, see `mic.rs`) into a second pipe,
+//! and ffmpeg mixes both audio streams with `amix`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -42,7 +44,7 @@ pub struct Settings {
     pub fps: u32,
     pub video_kbps: u32,
     pub audio_kbps: u32,
-    /// "app" | "cable" | "system" | "none"
+    /// "app" | "app_mic" | "cable" | "system" | "none"
     pub audio_mode: String,
     /// render device id used when `audio_mode` is "cable"
     pub audio_device: String,
@@ -54,6 +56,12 @@ pub struct Settings {
     pub output_path: String,
 }
 
+/// Microphone input for "app_mic": its own raw PCM pipe and device format.
+pub struct MicInput {
+    pub pipe: String,
+    pub format: crate::mic::MicFormat,
+}
+
 pub struct ActiveRecording {
     child: Child,
     /// Only set when there is no audio stream (then "q" ends ffmpeg cleanly).
@@ -61,6 +69,8 @@ pub struct ActiveRecording {
     started: Instant,
     stop_flag: Arc<AtomicBool>,
     audio_thread: Option<std::thread::JoinHandle<()>>,
+    /// Microphone capture thread (only in "app_mic" mode).
+    mic_thread: Option<std::thread::JoinHandle<()>>,
     mute_guard: Option<OutputMuteGuard>,
     /// Keeps the recorded window maximized at one fixed capture size.
     maximize_guard: Option<crate::win::MaximizeGuard>,
@@ -191,8 +201,17 @@ fn absolute_output(raw: &str) -> PathBuf {
 
 /// ffmpeg arguments: H.264 in MP4, scaled and padded to the chosen size.
 /// Video comes from a named pipe as raw BGRA (input 0); audio, when
-/// present, is s16le PCM on stdin (input 1).
-pub fn build_args(s: &Settings, has_audio: bool, frame_w: u32, frame_h: u32, pipe: &str) -> Vec<String> {
+/// present, is s16le PCM on stdin (input 1). In "app_mic" mode the
+/// microphone is input 2 (raw device format on its own pipe) and both
+/// audio inputs are mixed with `amix`.
+pub fn build_args(
+    s: &Settings,
+    has_audio: bool,
+    frame_w: u32,
+    frame_h: u32,
+    pipe: &str,
+    mic: Option<&MicInput>,
+) -> Vec<String> {
     let fps = s.fps.to_string();
     let mut a: Vec<String> = Vec::new();
     for v in ["-hide_banner", "-loglevel", "info", "-y"] {
@@ -220,10 +239,36 @@ pub fn build_args(s: &Settings, has_audio: bool, frame_w: u32, frame_h: u32, pip
             a.push(v.into());
         }
     }
+    if let Some(m) = mic {
+        let rate = m.format.sample_rate.to_string();
+        let channels = m.format.channels.to_string();
+        for v in [
+            "-f",
+            m.format.sample_fmt,
+            "-ar",
+            &rate,
+            "-ac",
+            &channels,
+            "-i",
+            &m.pipe,
+        ] {
+            a.push(v.to_string());
+        }
+    }
 
     a.push("-map".into());
     a.push("0:v".into());
-    if has_audio {
+    if let Some(_) = mic {
+        a.push("-filter_complex".into());
+        a.push(
+            "[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a1];\
+             [2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a2];\
+             [a1][a2]amix=inputs=2:duration=longest:dropout_transition=0[aout]"
+                .into(),
+        );
+        a.push("-map".into());
+        a.push("[aout]".into());
+    } else if has_audio {
         a.push("-map".into());
         a.push("1:a".into());
     }
@@ -282,7 +327,7 @@ fn build_target(s: &Settings) -> Result<capture_system_or_process_audio::Capture
         return CaptureTarget::device(id)
             .map_err(|e| format!("invalid virtual cable device: {e}"));
     }
-    if s.audio_mode == "app" && s.pid != 0 {
+    if (s.audio_mode == "app" || s.audio_mode == "app_mic") && s.pid != 0 {
         if let Ok(catalog) = discover_query(&DiscoveryQuery::default()) {
             if let Some(t) = catalog.applications.iter().find(|a| a.pid() == Some(s.pid)).cloned() {
                 return Ok(t.with_scope(ProcessScope::Tree));
@@ -387,11 +432,17 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
     if s.source_kind == "window" && s.window_title.trim().is_empty() {
         return Err("no window selected".into());
     }
-    if s.audio_mode == "app" && s.pid == 0 {
-        return Err("no app selected for audio".into());
+    match s.audio_mode.as_str() {
+        "app" | "app_mic" => {
+            if s.pid == 0 {
+                return Err("no app selected for audio".into());
+            }
+        }
+        "cable" | "system" | "none" => {}
+        other => return Err(format!("unknown audio mode: {other}")),
     }
     if s.source_kind == "screen"
-        && (s.audio_mode == "app" || s.audio_mode == "cable")
+        && (s.audio_mode == "app" || s.audio_mode == "app_mic" || s.audio_mode == "cable")
     {
         return Err(
             "screen mode has no single-program audio; choose system or none".into(),
@@ -408,6 +459,7 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
     }
 
     let has_audio = settings.audio_mode == "app"
+        || settings.audio_mode == "app_mic"
         || settings.audio_mode == "cable"
         || settings.audio_mode == "system";
     // Validate the audio target now, so a bad target fails the start
@@ -473,12 +525,47 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         r"\\.\pipe\SilentRecorderWgc{}",
         std::process::id()
     );
-    let args = build_args(&settings, has_audio, frame_w, frame_h, &pipe_name);
+    // Microphone input (only in "app_mic" mode): the device format is
+    // read now so a missing or broken microphone fails the start.
+    let with_mic = settings.audio_mode == "app_mic";
+    #[cfg(windows)]
+    let mic_format = if with_mic {
+        Some(crate::mic::default_format()?)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let mic_format: Option<crate::mic::MicFormat> = None;
+    let mic_pipe_name = format!(
+        r"\\.\pipe\SilentRecorderMic{}",
+        std::process::id()
+    );
+    let mic_input = mic_format.map(|format| MicInput {
+        pipe: mic_pipe_name.clone(),
+        format,
+    });
+    let args = build_args(
+        &settings,
+        has_audio,
+        frame_w,
+        frame_h,
+        &pipe_name,
+        mic_input.as_ref(),
+    );
 
     // Named pipe server for video frames. ffmpeg connects as client.
     #[cfg(windows)]
     let pipe_server = crate::wgc::PipeServer::create(&pipe_name)
         .map_err(|e| format!("video pipe: {e}"))?;
+    #[cfg(windows)]
+    let mic_pipe_server = if mic_input.is_some() {
+        Some(
+            crate::wgc::PipeServer::create(&mic_pipe_name)
+                .map_err(|e| format!("microphone pipe: {e}"))?,
+        )
+    } else {
+        None
+    };
     #[cfg(not(windows))]
     let pipe_server: Option<()> = None;
 
@@ -569,6 +656,34 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
     let capture = Some(capture);
 
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let audio_error: Arc<std::sync::Mutex<Option<String>>> =
+        Arc::new(std::sync::Mutex::new(None));
+
+    // Microphone capture thread: connects its pipe (blocks until ffmpeg
+    // opens it), then streams raw device packets until recording stops.
+    #[cfg(windows)]
+    let mic_thread = match mic_pipe_server {
+        Some(server) => {
+            let raw = server.handle().0 as usize;
+            if server.wait_connected().is_err() {
+                let _ = child.kill();
+                return Err("ffmpeg did not connect to the microphone pipe".into());
+            }
+            std::mem::forget(server);
+            let file = unsafe {
+                use std::os::windows::io::FromRawHandle;
+                std::fs::File::from_raw_handle(raw as std::os::windows::io::RawHandle)
+            };
+            Some(crate::mic::spawn_capture(
+                file,
+                stop_flag.clone(),
+                audio_error.clone(),
+            ))
+        }
+        None => None,
+    };
+    #[cfg(not(windows))]
+    let mic_thread: Option<std::thread::JoinHandle<()>> = None;
 
     // Whole-output mute keeps the recording intact: process-loopback audio is
     // tapped before the endpoint mute. It silences every app, so it is opt-in.
@@ -579,8 +694,6 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
     };
 
     let mut stdin_handle = None;
-    let audio_error: Arc<std::sync::Mutex<Option<String>>> =
-        Arc::new(std::sync::Mutex::new(None));
     let audio_thread = if has_audio {
         let stdin = child.stdin.take().ok_or("ffmpeg stdin unavailable")?;
         #[cfg(windows)]
@@ -617,6 +730,7 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         started: Instant::now(),
         stop_flag,
         audio_thread,
+        mic_thread,
         mute_guard,
         maximize_guard,
         minimize_lock,
@@ -633,6 +747,9 @@ pub fn stop(rec: &mut ActiveRecording) -> Result<String, String> {
         cap.stop();
     }
     rec.stop_flag.store(true, Ordering::Relaxed);
+    if let Some(t) = rec.mic_thread.take() {
+        let _ = t.join();
+    }
     if let Some(t) = rec.audio_thread.take() {
         let _ = t.join();
     }
@@ -745,7 +862,7 @@ mod tests {
 
     #[test]
     fn args_include_window_and_app_audio() {
-        let joined = build_args(&sample(), true, 1920, 1040, r"\.\pipe	est").join(" ");
+        let joined = build_args(&sample(), true, 1920, 1040, r"\\.\pipe\test", None).join(" ");
         assert!(joined.contains("rawvideo"));
         assert!(joined.contains("-s 1920x1040"));
         assert!(joined.contains(r"\.\pipe	est"));
@@ -761,7 +878,7 @@ mod tests {
     fn args_clamp_region() {
         let s = sample();
         // Odd frame sizes are rounded down to even for yuv420p.
-        let joined = build_args(&s, false, 1025, 769, r"\.\pipe	est").join(" ");
+        let joined = build_args(&s, false, 1025, 769, r"\\.\pipe\test", None).join(" ");
         assert!(joined.contains("-s 1024x768"), "joined: {joined}");
         assert!(joined.contains("-pix_fmt bgra"), "joined: {joined}");
     }
@@ -771,9 +888,28 @@ mod tests {
         let mut s = sample();
         s.audio_mode = "cable".into();
         s.audio_device = "cable-id".into();
-        let joined = build_args(&s, true, 1920, 1040, r"\.\pipe	est").join(" ");
+        let joined = build_args(&s, true, 1920, 1040, r"\\.\pipe\test", None).join(" ");
         assert!(joined.contains("s16le"));
         assert!(joined.contains("pipe:0"));
+    }
+
+    #[test]
+    fn args_app_mic_adds_mic_input_and_mix() {
+        let mut s = sample();
+        s.audio_mode = "app_mic".into();
+        let mic = MicInput {
+            pipe: r"\\.\pipe\mic".into(),
+            format: crate::mic::MicFormat {
+                sample_rate: 48000,
+                channels: 2,
+                sample_fmt: "f32le",
+            },
+        };
+        let joined = build_args(&s, true, 1920, 1040, r"\\.\pipe\test", Some(&mic)).join(" ");
+        assert!(joined.contains(r"-f f32le -ar 48000 -ac 2 -i \\.\pipe\mic"), "joined: {joined}");
+        assert!(joined.contains("amix=inputs=2"), "joined: {joined}");
+        assert!(joined.contains("-map [aout]"), "joined: {joined}");
+        assert!(!joined.contains("-map 1:a"), "joined: {joined}");
     }
 
     #[test]
@@ -781,8 +917,8 @@ mod tests {
         let mut s = sample();
         s.source_kind = "screen".into();
         s.draw_mouse = false;
-        let joined = build_args(&s, false, 1920, 1040, r"\.\pipe	est").join(" ");
-        assert!(joined.contains(r"\.\pipe	est"));
+        let joined = build_args(&s, false, 1920, 1040, r"\\.\pipe\test", None).join(" ");
+        assert!(joined.contains(r"\\.\pipe\test"));
         assert!(!joined.contains("-draw_mouse"), "joined: {joined}");
         assert!(!joined.contains("s16le"));
         assert!(!joined.contains("aac"));

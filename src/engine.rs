@@ -14,6 +14,7 @@
 //! unsolicited {"event":"driver","state":{...}} messages.
 
 mod driver;
+mod mic;
 mod recorder;
 mod win;
 mod wgc;
@@ -209,7 +210,7 @@ impl Engine {
             .and_then(Value::as_str)
             .unwrap_or("app")
             .to_string();
-        if screen && (mode == "app" || mode == "cable") {
+        if screen && (mode == "app" || mode == "app_mic" || mode == "cable") {
             return Err(
                 "screen mode has no single-program audio; choose system or none".into(),
             );

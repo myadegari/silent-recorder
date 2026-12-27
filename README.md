@@ -22,8 +22,8 @@
 
 - ضبط مستقیم پنجره با Windows Graphics Capture؛ پوشیدن یا جابه‌جایی پنجره تصویر را خراب نمی‌کند.
 - ضبط کل صفحه (مانیتور اصلی).
-- صدای جدا برای هر برنامه با WASAPI؛ فقط صدای برنامه‌ی انتخاب‌شده ضبط می‌شود.
-- چهار حالت صدا: فقط همین برنامه، کابل مجازی، کل سیستم، یا بدون صدا.
+- صدای جدا برای هر برنامه با WASAPI؛ فقط صدای برنامه‌ی انتخاب‌شده ضبط می‌شود. در حالت «برنامه + میکروفون»، صدای برنامه با میکروفون پیش‌فرض میکس می‌شود.
+- پنج حالت صدا: فقط همین برنامه، برنامه + میکروفون (میکروفون پیش‌فرض)، کابل مجازی، کل سیستم، یا بدون صدا.
 - گزینهٔ «بی‌صدا کردن بلندگوها»: صدای خروجی پیش‌فرض هنگام ضبط قطع می‌شود. برای بی‌صدا کردن فقط یک برنامه، حالت «کابل مجازی» با VB-CABLE را انتخاب کنید.
 - خروجی MP4 با H.264؛1080p و بالاتر.
 - قفل پنجره: جلوگیری از minimize شدن پنجره‌ی هدف هنگام ضبط تا فریم‌ها متوقف نشوند.
@@ -86,8 +86,8 @@ A Windows desktop recorder. Record one window or the whole screen, with clean au
 
 - Direct window capture with Windows Graphics Capture; covering or moving the window does not corrupt the picture.
 - Full-screen capture (primary monitor).
-- Per-app audio isolation with WASAPI; only the selected app's sound is recorded.
-- Four audio modes: this app only, virtual cable, whole system, or no audio.
+- Per-app audio isolation with WASAPI; only the selected app's sound is recorded. In "App + microphone" mode, the app audio is mixed with the default microphone.
+- Five audio modes: this app only, app + microphone (default microphone), virtual cable, whole system, or no audio.
 - "Mute speakers" cuts the default output while recording. To silence only one app, pick "Virtual cable" with VB-CABLE.
 - MP4 output with H.264, up to 1080p and above.
 - Window lock: stops the target window from minimizing during recording, so frames keep flowing.

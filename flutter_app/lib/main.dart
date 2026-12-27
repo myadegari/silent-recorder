@@ -291,6 +291,9 @@ class L10n {
     "page.noSource": ["منبعی انتخاب نشده است. «کل صفحه» یا یکی از پنجره‌های باز را انتخاب کنید. تا انتخاب نکنید، ضبط شروع نمی‌شود.", "No source selected. Pick \"Entire screen\" or one of the open windows. Recording will not start until you do."],
     "audio.app": ["فقط همین برنامه", "This app only"],
     "audio.appSub": ["صدا فقط از برنامهٔ انتخاب‌شده گرفته می‌شود؛ بقیهٔ برنامه‌ها در ضبط نیستند.", "Audio comes only from the selected app; other apps are not in the recording."],
+    "audio.appMic": ["برنامه + میکروفون", "App + microphone"],
+    "audio.appMicSub": ["صدای برنامهٔ انتخاب‌شده همراه با میکروفون پیش‌فرض ضبط می‌شود.", "Audio from the selected app plus the default microphone is recorded."],
+    "audio.appMicInfo": ["صدای برنامه و میکروفون پیش‌فرض با هم در یک صدا میکس می‌شوند.", "The app audio and the default microphone are mixed into one audio track."],
     "audio.cableMissing": ["کابل مجازی (نصب نیست)", "Virtual cable (not installed)"],
     "audio.cable": ["کابل مجازی", "Virtual cable"],
     "audio.cableMissingSub": ["برای این گزینه درایور VB-CABLE باید نصب باشد.", "This option needs the VB-CABLE driver."],
@@ -353,7 +356,7 @@ class SilentRecorderApp extends StatelessWidget {
   }
 }
 
-enum AudioMode { app, cable, system, none }
+enum AudioMode { app, appMic, cable, system, none }
 
 class RecorderPage extends StatefulWidget {
   const RecorderPage({super.key});
@@ -811,7 +814,9 @@ class _RecorderPageState extends State<RecorderPage> {
       _routing = null;
       // Screen has no single program: only whole-system or no audio can
       // be honest here, so app/cable are not offered in this mode.
-      if (_audioMode == AudioMode.app || _audioMode == AudioMode.cable) {
+      if (_audioMode == AudioMode.app ||
+          _audioMode == AudioMode.appMic ||
+          _audioMode == AudioMode.cable) {
         _audioMode = AudioMode.system;
       }
     });
@@ -886,6 +891,7 @@ class _RecorderPageState extends State<RecorderPage> {
     }
     final modeKey = switch (_audioMode) {
       AudioMode.app => 'app',
+      AudioMode.appMic => 'app_mic',
       AudioMode.cable => 'cable',
       AudioMode.system => 'system',
       AudioMode.none => 'none',
@@ -1990,6 +1996,13 @@ class _RecorderPageState extends State<RecorderPage> {
         recording: recording,
       ),
       _audioRadio(
+        mode: AudioMode.appMic,
+        title: t('audio.appMic'),
+        subtitle: t('audio.appMicSub'),
+        available: !_screenMode,
+        recording: recording,
+      ),
+      _audioRadio(
         mode: AudioMode.cable,
         title: _cable == null ? t('audio.cableMissing') : t('audio.cable'),
         subtitle: _cable == null
@@ -2024,7 +2037,8 @@ class _RecorderPageState extends State<RecorderPage> {
         ],
       );
     }
-    // Pair each two tiles in an equal-height row (2x2 grid).
+    // Pair each two tiles in an equal-height row; an odd last tile spans
+    // the full width.
     Widget pair(Widget a, Widget b) => IntrinsicHeight(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2038,9 +2052,10 @@ class _RecorderPageState extends State<RecorderPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        pair(tiles[0], tiles[1]),
-        const SizedBox(height: 8),
-        pair(tiles[2], tiles[3]),
+        for (var i = 0; i < tiles.length; i += 2) ...[
+          if (i + 1 < tiles.length) pair(tiles[i], tiles[i + 1]) else tiles[i],
+          if (i + 2 < tiles.length) const SizedBox(height: 8),
+        ],
       ],
     );
   }
@@ -2074,6 +2089,9 @@ class _RecorderPageState extends State<RecorderPage> {
       }
       return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch, children: lines);
+    }
+    if (_audioMode == AudioMode.appMic) {
+      return _note(t('audio.appMicInfo'));
     }
     if (_audioMode == AudioMode.app) {
       return Column(

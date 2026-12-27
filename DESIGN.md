@@ -117,7 +117,7 @@ stay above 3:1. Focus uses the accent at 32% (dark) / 22% (light).
   Heading = 24px icon tile (6% white, radius 6) + 14 / 600 label.
 - **Sidebar rows**: radius **12**; selected = accent fill, white text; hover =
   white 6%. Row height stays compact (10×8 padding).
-- **Audio tiles**: 2×2 grid; picked tile = `cardAlt` + `strokeStrong`;
+- **Audio tiles**: paired two-column grid (an odd last tile spans the full width); picked tile = `cardAlt` + `strokeStrong`;
   unpicked = transparent with white 4% hover. The radio itself follows
   shadcn: 16px ring, 1.5px border (`textDim`, accent when picked), 8px
   accent dot when picked.
