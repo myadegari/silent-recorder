@@ -342,7 +342,7 @@ fn spawn_audio(
         ) {
             Ok(f) => f,
             Err(e) => {
-                report(format!("audio format: {e}"));
+                report(format!("audio format: {e:?}"));
                 return;
             }
         };

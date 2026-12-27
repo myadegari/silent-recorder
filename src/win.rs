@@ -8,8 +8,6 @@ use windows::Win32::Foundation::*;
 #[cfg(windows)]
 use windows::Win32::Graphics::Dwm::*;
 #[cfg(windows)]
-use windows::Win32::Graphics::Gdi::*;
-#[cfg(windows)]
 use windows::Win32::Media::Audio::*;
 #[cfg(windows)]
 use windows::Win32::Media::Audio::Endpoints::*;
@@ -1084,8 +1082,8 @@ fn persisted_to_mm(raw: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn persisted_output_device_debug(pid: u32) -> (Option<String>, Option<String>) {
     let out = with_policy_factory(move |factory| {
-        let mut factory2 = factory;
-        let mut read = |role| {
+        let factory2 = factory;
+        let read = |role| {
             let f = factory2;
             let (hr, text) = policy_get(f, pid, role);
             (hr, text)

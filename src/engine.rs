@@ -337,7 +337,7 @@ impl Engine {
             },
             "recording_status" => {
                 let alive = self.rec.as_mut().map(|r| r.is_alive());
-                match alive {
+                Ok(match alive {
                     Some(true) => {
                         let rec = self.rec.as_ref().unwrap();
                         let p = rec.progress();
@@ -363,7 +363,7 @@ impl Engine {
                         json!({"recording": false, "error": format!("recording stopped: {reason}")})
                     }
                     None => json!({"recording": false}),
-                }
+                })
             }
             "show_in_folder" => {
                 let path = req.get("path").and_then(Value::as_str).unwrap_or("");
