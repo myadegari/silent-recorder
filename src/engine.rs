@@ -421,6 +421,17 @@ fn driver_state_json(state: &driver::SharedState) -> Value {
 }
 
 fn main() {
+    // The uninstaller runs: sr-engine.exe --remove-settings
+    // Deletes the saved app settings of the current user.
+    if std::env::args().nth(1).as_deref() == Some("--remove-settings") {
+        let base = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"));
+        if let Some(base) = base {
+            let dir = std::path::PathBuf::from(base).join("SilentRecorder");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        std::process::exit(0);
+    }
     // The setup program runs: sr-engine.exe --install-driver
     // Downloads the official VB-CABLE zip, unpacks it, and starts the
     // vendor setup. This path does not read stdin, so it can run alone.
