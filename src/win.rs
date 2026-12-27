@@ -1035,11 +1035,7 @@ pub fn persisted_output_device(pid: u32) -> Option<String> {
     {
         let out = with_policy_factory(move |factory| {
             let (hr, text) = policy_get(factory, pid, 1);
-            if hr == 0 {
-                persisted_to_mm(&text)
-            } else {
-                None
-            }
+            Ok(if hr == 0 { persisted_to_mm(&text) } else { None })
         });
         out.ok().flatten()
     }
