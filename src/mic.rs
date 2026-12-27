@@ -152,7 +152,7 @@ mod imp {
                 .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
                 .map_err(|e| format!("microphone buffer failed: {e}"))?;
             let bytes = frames as usize * block;
-            let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0) != 0 || data.is_null();
+            let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null();
             let written = if silent {
                 let mut left = bytes;
                 let mut ok = Ok(());
