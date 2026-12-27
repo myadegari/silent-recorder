@@ -14,9 +14,6 @@ use std::time::{Duration, Instant};
 pub const DRIVER_URL: &str =
     "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
 
-/// Vendor page for users who prefer to download it by hand.
-pub const DRIVER_PAGE_URL: &str = "https://vb-audio.com/Cable/";
-
 /// State of one background download/install job, shared with the UI thread.
 #[derive(Clone, Debug, Default)]
 pub enum JobState {
@@ -86,11 +83,6 @@ fn setup_exe_path() -> PathBuf {
     cache_dir().join("extracted").join("VBCABLE_Setup_x64.exe")
 }
 
-/// True when the pack was already downloaded and unpacked earlier.
-pub fn is_unpacked() -> bool {
-    setup_exe_path().exists()
-}
-
 /// Starts the download+install job on a background thread.
 /// Returns false when a job is already running.
 pub fn start_background(state: SharedState) -> bool {
@@ -107,19 +99,6 @@ pub fn start_background(state: SharedState) -> bool {
         }
     });
     true
-}
-
-/// Runs the whole job on the current thread (used by the setup program).
-/// Returns Ok(true) when the cable is ready, Ok(false) when a restart is needed.
-pub fn run_sync() -> Result<bool, String> {
-    let state = new_shared();
-    run(&state, true)
-}
-
-/// Runs only the download and unpack steps (used for checks and tests).
-pub fn download_sync() -> Result<PathBuf, String> {
-    let state = new_shared();
-    download_and_unpack(&state)
 }
 
 /// Runs the full job for the setup program (`--install-driver`).

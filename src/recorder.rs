@@ -35,11 +35,6 @@ pub struct Settings {
     /// Window handle for direct window capture (WGC). Ignored in screen
     /// mode, where the primary monitor is captured instead.
     pub hwnd: isize,
-    /// Window rectangle on the screen (diagnostics only).
-    pub window_x: i32,
-    pub window_y: i32,
-    pub window_w: i32,
-    pub window_h: i32,
     /// process id whose audio is captured (0 = whole system)
     pub pid: u32,
     pub width: u32,
@@ -735,10 +730,6 @@ mod tests {
             source_kind: "window".into(),
             hwnd: 1234,
             window_title: "Player".into(),
-            window_x: 0,
-            window_y: 0,
-            window_w: 1920,
-            window_h: 1040,
             pid: 42,
             width: 1280,
             height: 720,
@@ -770,9 +761,8 @@ mod tests {
 
     #[test]
     fn args_clamp_region() {
-        let mut s = sample();
+        let s = sample();
         // Odd frame sizes are rounded down to even for yuv420p.
-        s.window_w = 1025;
         let joined = build_args(&s, false, 1025, 769, r"\.\pipe	est").join(" ");
         assert!(joined.contains("-s 1024x768"), "joined: {joined}");
         assert!(joined.contains("-pix_fmt bgra"), "joined: {joined}");

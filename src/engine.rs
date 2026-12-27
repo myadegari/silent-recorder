@@ -258,15 +258,10 @@ impl Engine {
         let num = |key: &str, fallback: u64| {
             req.get(key).and_then(Value::as_u64).unwrap_or(fallback) as u32
         };
-        let (screen_w, screen_h) = win::screen_size();
         let settings = recorder::Settings {
             source_kind: source_kind.clone(),
             hwnd: fresh.as_ref().map(|w| w.hwnd).unwrap_or(0),
             window_title: fresh.as_ref().map(|w| w.title.clone()).unwrap_or_default(),
-            window_x: fresh.as_ref().map(|w| w.x).unwrap_or(0),
-            window_y: fresh.as_ref().map(|w| w.y).unwrap_or(0),
-            window_w: fresh.as_ref().map(|w| w.width).unwrap_or(screen_w),
-            window_h: fresh.as_ref().map(|w| w.height).unwrap_or(screen_h),
             pid,
             width: num("width", 1280),
             height: num("height", 720),

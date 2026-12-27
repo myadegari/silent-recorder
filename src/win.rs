@@ -162,20 +162,6 @@ pub fn window_for_hwnd(hwnd: isize) -> Option<WindowInfo> {
     list_windows().into_iter().find(|w| w.hwnd == hwnd)
 }
 
-/// Primary screen size in pixels (0,0 when it cannot be read).
-pub fn screen_size() -> (i32, i32) {
-    #[cfg(windows)]
-    unsafe {
-        let w = GetSystemMetrics(SM_CXSCREEN);
-        let h = GetSystemMetrics(SM_CYSCREEN);
-        (w, h)
-    }
-    #[cfg(not(windows))]
-    {
-        (0, 0)
-    }
-}
-
 #[cfg(windows)]
 fn process_name(pid: u32) -> String {
     use windows::Win32::System::Threading::*;
@@ -279,23 +265,6 @@ pub fn list_render_devices() -> Vec<RenderDevice> {
         }
     }
     out
-}
-
-/// The output that Windows uses when an app has no routing rule.
-#[cfg(windows)]
-pub fn default_render_device() -> Option<RenderDevice> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-        device_info(&device)
-    }
-}
-
-#[cfg(not(windows))]
-pub fn default_render_device() -> Option<RenderDevice> {
-    None
 }
 
 /// Process ids that have an audio session on one output device.
@@ -749,9 +718,7 @@ impl MinimizeLock {
                             )
                         };
                         let _ = bottom;
-                        unsafe {
-                            ShowWindowAsync(handle, SW_SHOWNOACTIVATE);
-                        }
+                        let _ = unsafe { ShowWindowAsync(handle, SW_SHOWNOACTIVATE) };
                         let bottom2 = unsafe {
                             SetWindowPos(
                                 handle,
