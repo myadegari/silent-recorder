@@ -147,12 +147,12 @@ mod imp {
             }
             let mut data: *mut u8 = std::ptr::null_mut();
             let mut frames = 0u32;
-            let mut flags = AUDCLNT_BUFFERFLAGS::default();
+            let mut flags = 0u32;
             capture
                 .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
                 .map_err(|e| format!("microphone buffer failed: {e}"))?;
             let bytes = frames as usize * block;
-            let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT).0 != 0 || data.is_null();
+            let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0) != 0 || data.is_null();
             let written = if silent {
                 let mut left = bytes;
                 let mut ok = Ok(());
