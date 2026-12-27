@@ -23,8 +23,8 @@
 - ضبط مستقیم پنجره با Windows Graphics Capture؛ پوشیدن یا جابه‌جایی پنجره تصویر را خراب نمی‌کند.
 - ضبط کل صفحه (مانیتور اصلی).
 - صدای جدا برای هر برنامه با WASAPI؛ فقط صدای برنامه‌ی انتخاب‌شده ضبط می‌شود.
-- سه حالت صدا: فقط صدای برنامه، صدای برنامه + میکروفون، یا بی‌صدا.
-- بی‌صدا کردن خروجی در حالت «فقط صدای برنامه» تا صدا از بلندگو پخش نشود (با کابل مجازی VB-CABLE یا بی‌صدا کردن خروجی پیش‌فرض).
+- چهار حالت صدا: فقط همین برنامه، کابل مجازی، کل سیستم، یا بدون صدا.
+- گزینهٔ «بی‌صدا کردن بلندگوها»: صدای خروجی پیش‌فرض هنگام ضبط قطع می‌شود. برای بی‌صدا کردن فقط یک برنامه، حالت «کابل مجازی» با VB-CABLE را انتخاب کنید.
 - خروجی MP4 با H.264؛1080p و بالاتر.
 - قفل پنجره: جلوگیری از minimize شدن پنجره‌ی هدف هنگام ضبط تا فریم‌ها متوقف نشوند.
 - نگهبان maximize: پنجره‌ی هدف هنگام ضبط بزرگ می‌ماند و جای اولش بعد از توقف برمی‌گردد.
@@ -35,7 +35,7 @@
 
 آخرین نسخه از بخش [Releases](../../releases) دانلود کنید: `SilentRecorder-Setup.exe`.
 
-نصب‌کننده برنامه را در `Program Files` نصب می‌کند. درایور VB-CABLE داخل نصب‌کننده نیست؛ اگر در صفحه‌ی آماده‌به‌نصب گزینه‌اش را تیک بزنید، از سایت رسمی VB-Audio دانلود و نصب می‌شود. بدون این درایور، حالت «فقط صدای برنامه» خروجی سیستم را بی‌صدا می‌کند.
+نصب‌کننده برنامه را در `Program Files` نصب می‌کند. درایور VB-CABLE داخل نصب‌کننده نیست؛ اگر در صفحه‌ی آماده‌به‌نصب گزینه‌اش را تیک بزنید، از سایت رسمی VB-Audio دانلود و نصب می‌شود. بدون این درایور، حالت «کابل مجازی» در دسترس نیست و برای قطع صدای بلندگوها گزینهٔ «بی‌صدا کردن بلندگوها» را روشن کنید.
 
 ### نیازمندی‌ها
 
@@ -87,8 +87,8 @@ A Windows desktop recorder. Record one window or the whole screen, with clean au
 - Direct window capture with Windows Graphics Capture; covering or moving the window does not corrupt the picture.
 - Full-screen capture (primary monitor).
 - Per-app audio isolation with WASAPI; only the selected app's sound is recorded.
-- Three audio modes: app only, app + microphone, or muted.
-- Output muting in "app only" mode so sound does not play through speakers (via the VB-CABLE virtual cable, or by muting the default output).
+- Four audio modes: this app only, virtual cable, whole system, or no audio.
+- "Mute speakers" cuts the default output while recording. To silence only one app, pick "Virtual cable" with VB-CABLE.
 - MP4 output with H.264, up to 1080p and above.
 - Window lock: stops the target window from minimizing during recording, so frames keep flowing.
 - Maximize guard: the target window stays maximized while recording and returns to its original place and size when you stop.
@@ -99,7 +99,7 @@ A Windows desktop recorder. Record one window or the whole screen, with clean au
 
 Get the latest build from [Releases](../../releases): `SilentRecorder-Setup.exe`.
 
-The installer puts the app in `Program Files`. The VB-CABLE driver is not bundled; tick its box on the "Ready to Install" page and the installer downloads it from the official VB-Audio site and sets it up. Without the driver, "app only" mode mutes the system output instead.
+The installer puts the app in `Program Files`. The VB-CABLE driver is not bundled; tick its box on the "Ready to Install" page and the installer downloads it from the official VB-Audio site and sets it up. Without the driver, "Virtual cable" mode is not available; turn on "Mute speakers" to cut the speakers while recording.
 
 ### Requirements
 

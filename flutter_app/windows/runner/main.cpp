@@ -17,6 +17,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+  // One copy only: a second launch brings the open window to the front
+  // and exits, so two copies never change the audio route at the same time.
+  HANDLE single_instance =
+      ::CreateMutexW(nullptr, TRUE, L"SilentRecorder_SingleInstance");
+  if (single_instance != nullptr &&
+      ::GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (HWND existing =
+            ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", nullptr)) {
+      ::ShowWindow(existing, SW_RESTORE);
+      ::SetForegroundWindow(existing);
+    }
+    return EXIT_SUCCESS;
+  }
+
   flutter::DartProject project(L"data");
 
   std::vector<std::string> command_line_arguments =

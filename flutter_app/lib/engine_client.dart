@@ -102,12 +102,21 @@ class RecordingStatus {
   final int sizeBytes;
   final String path;
 
+  /// Set when the engine reports that a running recording stopped on its
+  /// own (ffmpeg ended, or the audio path failed).
+  final String error;
+
+  /// First audio capture error while the video keeps running.
+  final String audioError;
+
   const RecordingStatus({
     required this.recording,
     this.elapsedSecs = 0,
     this.frames = 0,
     this.sizeBytes = 0,
     this.path = '',
+    this.error = '',
+    this.audioError = '',
   });
 
   factory RecordingStatus.fromJson(Map<String, dynamic> j) => RecordingStatus(
@@ -116,6 +125,8 @@ class RecordingStatus {
         frames: (j['frames'] as num?)?.toInt() ?? 0,
         sizeBytes: (j['size_bytes'] as num?)?.toInt() ?? 0,
         path: j['path'] as String? ?? '',
+        error: j['error'] as String? ?? '',
+        audioError: j['audio_error'] as String? ?? '',
       );
 }
 
@@ -125,49 +136,78 @@ class EngineClient {
   int _nextId = 1;
   final _pending = <int, Completer<Map<String, dynamic>>>{};
   final _events = StreamController<Map<String, dynamic>>.broadcast();
-  bool _started = false;
+  final List<String> _stderrTail = [];
 
   Stream<Map<String, dynamic>> get events => _events.stream;
-  bool get running => _proc != null;
+
+  /// Last error output from the engine, for error messages.
+  String get lastStderr => _stderrTail.join('\n');
 
   static String _enginePath() {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     return '$exeDir\\sr-engine.exe';
   }
 
+  /// Starts the engine if it is not running. A failed start leaves the
+  /// client ready for another try (the retry button in the UI).
   Future<void> start() async {
-    if (_started) return;
-    _started = true;
+    if (_proc != null) return;
     final path = _enginePath();
     if (!File(path).existsSync()) {
       throw EngineException(
           'sr-engine.exe is missing. Expected it here: $path\n'
           'Keep sr-engine.exe in the same folder as the app, then start the app again.');
     }
+    final ffmpeg = _ffmpegPath(path);
+    if (ffmpeg == null) {
+      throw EngineException(
+          'ffmpeg.exe is missing. Expected it next to the app or in its binaries folder.\n'
+          'Reinstall Silent Recorder, or put ffmpeg.exe back and start the app again.');
+    }
     final proc = await Process.start(path, const [],
         mode: ProcessStartMode.normal);
     _proc = proc;
+    _stderrTail.clear();
     proc.stdout
         .transform(utf8.decoder)
         .transform(const LineSplitter())
-        .listen(_onLine, onDone: _onExit);
-    proc.stderr.transform(utf8.decoder).listen((_) {});
-    await call('ping');
+        .listen(_onLine, onDone: () => _onExit(proc));
+    proc.stderr.transform(utf8.decoder).listen((chunk) {
+      for (final line in const LineSplitter().convert(chunk)) {
+        if (line.trim().isEmpty) continue;
+        _stderrTail.add(line);
+        if (_stderrTail.length > 20) _stderrTail.removeAt(0);
+      }
+    });
+    try {
+      await call('ping');
+    } catch (e) {
+      // Do not leave a dead or half-started process marked as running.
+      if (identical(_proc, proc)) _proc = null;
+      try {
+        proc.kill();
+      } catch (_) {}
+      rethrow;
+    }
   }
 
-  Future<String> restart() async {
-    await shutdown();
-    _started = false;
-    await start();
-    return _enginePath();
+  /// ffmpeg.exe next to the engine or in its binaries folder.
+  static String? _ffmpegPath(String enginePath) {
+    final dir = File(enginePath).parent.path;
+    for (final candidate in ['$dir\\binaries\\ffmpeg.exe', '$dir\\ffmpeg.exe']) {
+      if (File(candidate).existsSync()) return candidate;
+    }
+    return null;
   }
 
-  void _onExit() {
+  void _onExit(Process proc) {
+    if (!identical(_proc, proc)) return;
     _proc = null;
     for (final c in _pending.values) {
       if (!c.isCompleted) c.completeError(EngineException('engine exited'));
     }
     _pending.clear();
+    if (!_events.isClosed) _events.add({'event': 'engine_exit'});
   }
 
   void _onLine(String line) {
@@ -195,8 +235,10 @@ class EngineClient {
     }
   }
 
+  /// Sends one command. [timeout] defaults to 30 seconds; long commands
+  /// such as a folder picker pass a long timeout or null (no limit).
   Future<Map<String, dynamic>> call(String cmd,
-      [Map<String, dynamic> args = const {}]) async {
+      [Map<String, dynamic> args = const {}, Duration? timeout]) async {
     final proc = _proc;
     if (proc == null) throw EngineException('engine is not running');
     final id = _nextId++;
@@ -205,8 +247,10 @@ class EngineClient {
     final req = <String, dynamic>{'id': id, 'cmd': cmd, ...args};
     proc.stdin.write('${jsonEncode(req)}\n');
     await proc.stdin.flush();
-    return completer.future.timeout(
-      const Duration(seconds: 30),
+    final future = completer.future;
+    if (timeout == null) return future;
+    return future.timeout(
+      timeout,
       onTimeout: () {
         _pending.remove(id);
         throw EngineException('timeout waiting for engine: $cmd');
@@ -250,17 +294,20 @@ class EngineClient {
     return RoutingInfo.fromJson(r);
   }
 
-  Future<void> routeToCable(int pid) async => call('route_to_cable', {'pid': pid});
+  Future<void> routeToCable(int pid) async =>
+      call('route_to_cable', {'pid': pid});
 
   Future<void> unroute() async => call('unroute');
 
   Future<String> startRecording(Map<String, dynamic> settings) async {
-    final r = await call('start_recording', settings);
+    // ffmpeg start and capture warm-up can take a few seconds.
+    final r = await call('start_recording', settings, const Duration(minutes: 2));
     return r['path'] as String? ?? '';
   }
 
   Future<String> stopRecording() async {
-    final r = await call('stop_recording');
+    // Stopping waits for ffmpeg to finalize the MP4 (up to 10 seconds).
+    final r = await call('stop_recording', const {}, const Duration(minutes: 1));
     return r['path'] as String? ?? '';
   }
 
@@ -274,24 +321,25 @@ class EngineClient {
     return r['started'] as bool? ?? false;
   }
 
-  Future<DriverState> driverStatus() async {
-    final r = await call('driver_status');
-    return DriverState.fromJson((r['state'] as Map<String, dynamic>?) ?? {});
-  }
-
   Future<void> installDriverManual(String? path) async {
     await call('install_driver_manual', {'path': path ?? ''});
   }
 
   Future<void> openUrl(String url) async => call('open_url', {'url': url});
 
+  Future<void> showInFolder(String path) async =>
+      call('show_in_folder', {'path': path});
+
+  /// Folder picker: the engine is blocked until the user closes the dialog,
+  /// so there is no timeout here.
   Future<String?> pickFolder() async {
-    final r = await call('pick_folder');
+    final r = await call('pick_folder', const {}, null);
     return r['path'] as String?;
   }
 
+  /// File picker for the driver setup: no timeout, like [pickFolder].
   Future<String?> pickSetupFile() async {
-    final r = await call('pick_setup_file');
+    final r = await call('pick_setup_file', const {}, null);
     return r['path'] as String?;
   }
 }

@@ -117,7 +117,10 @@ pub fn list_windows() -> Vec<WindowInfo> {
                 w = rect.right - rect.left;
                 h = rect.bottom - rect.top;
             }
-            if w < 80 || h < 60 {
+            // A minimized window has a tiny placeholder rectangle; keep it
+            // in the list so it can still be picked and recorded.
+            let iconic = unsafe { IsIconic(hwnd) }.as_bool();
+            if !iconic && (w < 80 || h < 60) {
                 return TRUE;
             }
             ctx.out.push(WindowInfo {
@@ -416,6 +419,33 @@ pub fn open_url(url: &str) -> std::result::Result<(), String> {
     shell_execute("open", url, None)
 }
 
+/// Opens Explorer with the file selected. When the file is not there
+/// yet, opens its folder (or the path itself) instead.
+pub fn show_in_folder(path: &str) -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        let p = std::path::Path::new(path);
+        if p.exists() {
+            std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", p.display()))
+                .spawn()
+                .map_err(|e| format!("cannot open Explorer: {e}"))?;
+            return Ok(());
+        }
+        if let Some(parent) = p.parent() {
+            if parent.exists() {
+                return shell_execute("open", &parent.to_string_lossy(), None);
+            }
+        }
+        shell_execute("open", path, None)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("not supported on this system".into())
+    }
+}
+
 /// Finds the vendor driver pack next to the app, without copying it.
 pub fn find_driver_pack() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -431,213 +461,6 @@ pub fn find_driver_pack() -> Option<std::path::PathBuf> {
         }
     }
     None
-}
-
-/// Plays an 880 Hz tone through the *default* endpoint obtained with
-/// GetDefaultAudioEndpoint, so a persisted per-app route applies to it.
-/// Used by `--beep-default` to prove cable routing with a real stream.
-#[cfg(windows)]
-/// Test helper: play one sine tone through the default endpoint, with a
-/// chosen frequency. Returns when `seconds` have played.
-pub fn play_tone_to_default_with_freq(seconds: f32, freq: f32) -> std::result::Result<(), String> {
-    play_tone_impl(seconds, freq, None, true)
-}
-
-#[cfg(windows)]
-fn play_tone_impl(seconds: f32, freq: f32, device_id: Option<&str>, announce: bool) -> std::result::Result<(), String> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
-        let device = match device_id {
-            Some(id) => {
-                use windows::core::HSTRING;
-                enumerator.GetDevice(&HSTRING::from(id)).map_err(|e| e.to_string())?
-            }
-            None => enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).map_err(|e| e.to_string())?,
-        };
-        if announce {
-            if let Some(info) = device_info(&device) {
-                println!("DEFAULT {}", info.name);
-                let _ = std::io::Write::flush(&mut std::io::stdout());
-            }
-        }
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
-        let mix = client.GetMixFormat().map_err(|e| e.to_string())?;
-        let wf = *mix;
-        let block = wf.nBlockAlign as usize;
-        if block == 0 { return Err("bad mix format".into()); }
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 3_000_000, 0, mix, None).map_err(|e| format!("cannot open device: {e}"))?;
-        let render: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
-        let frames = client.GetBufferSize().map_err(|e| e.to_string())?;
-        client.Start().map_err(|e| e.to_string())?;
-        println!("TONE_READY freq={freq}");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-        let channels = wf.nChannels.max(1) as usize;
-        let rate = wf.nSamplesPerSec.max(8000) as f32;
-        let is_float = wf.wBitsPerSample == 32;
-        let sample = block / channels;
-        let mut phase = 0f32;
-        let start = std::time::Instant::now();
-        while start.elapsed().as_secs_f32() < seconds {
-            let padding = client.GetCurrentPadding().unwrap_or(0);
-            let avail = frames.saturating_sub(padding);
-            if avail == 0 { std::thread::sleep(std::time::Duration::from_millis(5)); continue; }
-            let ptr = render.GetBuffer(avail).map_err(|e| e.to_string())?;
-            let bytes = std::slice::from_raw_parts_mut(ptr, avail as usize * block);
-            for f in 0..avail as usize {
-                let value = phase.sin() * 0.45;
-                phase += 2.0 * std::f32::consts::PI * freq / rate;
-                if phase > 2.0 * std::f32::consts::PI { phase -= 2.0 * std::f32::consts::PI; }
-                for c in 0..channels {
-                    let off = f * block + c * sample;
-                    if is_float { bytes[off..off+4].copy_from_slice(&value.to_le_bytes()); }
-                    else { let v = (value * 32767.0) as i16; bytes[off..off+2].copy_from_slice(&v.to_le_bytes()); }
-                }
-            }
-            render.ReleaseBuffer(avail, 0).map_err(|e| e.to_string())?;
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
-        let _ = client.Stop();
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn play_tone_to_default_with_freq(_seconds: f32, _freq: f32) -> std::result::Result<(), String> {
-    Err("not supported on this system".into())
-}
-
-pub fn play_tone_to_default(seconds: f32) -> std::result::Result<(), String> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
-        let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eMultimedia)
-            .map_err(|e| e.to_string())?;
-        let info = device_info(&device);
-        if let Some(info) = info {
-            println!("DEFAULT {}", info.name);
-            std::io::Write::flush(&mut std::io::stdout()).ok();
-        }
-        let device_id = device.GetId().map_err(|e| e.to_string())?;
-        drop(device_id);
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
-        let mix = client.GetMixFormat().map_err(|e| e.to_string())?;
-        let wf = *mix;
-        let block = wf.nBlockAlign as usize;
-        if block == 0 {
-            return Err("bad mix format".into());
-        }
-        client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 3_000_000, 0, mix, None)
-            .map_err(|e| format!("cannot open device: {e}"))?;
-        let render: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
-        let frames = client.GetBufferSize().map_err(|e| e.to_string())?;
-        client.Start().map_err(|e| e.to_string())?;
-        println!("BEEP_READY");
-        std::io::Write::flush(&mut std::io::stdout()).ok();
-        let channels = wf.nChannels.max(1) as usize;
-        let rate = wf.nSamplesPerSec.max(8000) as f32;
-        let is_float = wf.wBitsPerSample == 32;
-        let sample = block / channels;
-        let mut phase = 0f32;
-        let start = std::time::Instant::now();
-        while start.elapsed().as_secs_f32() < seconds {
-            let padding = client.GetCurrentPadding().unwrap_or(0);
-            let avail = frames.saturating_sub(padding);
-            if avail == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                continue;
-            }
-            let ptr = render.GetBuffer(avail).map_err(|e| e.to_string())?;
-            let bytes = std::slice::from_raw_parts_mut(ptr, avail as usize * block);
-            for f in 0..avail as usize {
-                let value = phase.sin() * 0.45;
-                phase += 2.0 * std::f32::consts::PI * 880.0 / rate;
-                if phase > std::f32::consts::TAU {
-                    phase -= std::f32::consts::TAU;
-                }
-                for c in 0..channels {
-                    let off = f * block + c * sample;
-                    if is_float {
-                        bytes[off..off + 4].copy_from_slice(&value.to_le_bytes());
-                    } else {
-                        let v = (value * 32767.0) as i16;
-                        bytes[off..off + 2].copy_from_slice(&v.to_le_bytes());
-                    }
-                }
-            }
-            render.ReleaseBuffer(avail, 0).map_err(|e| e.to_string())?;
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
-        let _ = client.Stop();
-    }
-    Ok(())
-}
-
-/// Test helper: play an 880 Hz tone into one output device (the cable).
-#[cfg(windows)]
-pub fn play_tone_to_device(device_id: &str, seconds: f32) -> std::result::Result<(), String> {
-    use windows::core::HSTRING;
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
-        let device = enumerator
-            .GetDevice(&HSTRING::from(device_id))
-            .map_err(|e| e.to_string())?;
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
-        let mix = client.GetMixFormat().map_err(|e| e.to_string())?;
-        let wf = *mix;
-        let block = wf.nBlockAlign as usize;
-        if block == 0 {
-            return Err("bad mix format".into());
-        }
-        client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 3_000_000, 0, mix, None)
-            .map_err(|e| format!("cannot open device: {e}"))?;
-        let render: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
-        let frames = client.GetBufferSize().map_err(|e| e.to_string())?;
-        client.Start().map_err(|e| e.to_string())?;
-
-        let channels = wf.nChannels.max(1) as usize;
-        let rate = wf.nSamplesPerSec.max(8000) as f32;
-        let is_float = wf.wBitsPerSample == 32;
-        let sample = block / channels;
-        let mut phase = 0f32;
-        let start = std::time::Instant::now();
-        while start.elapsed().as_secs_f32() < seconds {
-            let padding = client.GetCurrentPadding().unwrap_or(0);
-            let avail = frames.saturating_sub(padding);
-            if avail == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                continue;
-            }
-            let ptr = render.GetBuffer(avail).map_err(|e| e.to_string())?;
-            let bytes = std::slice::from_raw_parts_mut(ptr, avail as usize * block);
-            for f in 0..avail as usize {
-                let value = phase.sin() * 0.45;
-                phase += 2.0 * std::f32::consts::PI * 880.0 / rate;
-                if phase > std::f32::consts::TAU {
-                    phase -= std::f32::consts::TAU;
-                }
-                for c in 0..channels {
-                    let off = f * block + c * sample;
-                    if is_float {
-                        bytes[off..off + 4].copy_from_slice(&value.to_le_bytes());
-                    } else {
-                        let v = (value * 32767.0) as i16;
-                        bytes[off..off + 2].copy_from_slice(&v.to_le_bytes());
-                    }
-                }
-            }
-            render.ReleaseBuffer(avail, 0).map_err(|e| e.to_string())?;
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
-        let _ = client.Stop();
-    }
-    Ok(())
 }
 
 /// Keeps one recorded window maximized while it is recorded.
@@ -1289,37 +1112,6 @@ pub fn persisted_output_device(pid: u32) -> Option<String> {
     {
         let _ = pid;
         None
-    }
-}
-
-/// Debug string for one policy call: HRESULT and resulting device (if any).
-pub fn policy_set_debug(pids: &[u32], device_id: Option<&str>, role: i32) -> Vec<String> {
-    #[cfg(windows)]
-    {
-        let pids: Vec<u32> = pids.to_vec();
-        let device: Option<String> = device_id.map(str::to_string);
-        let out = with_policy_factory(move |factory| unsafe {
-            let mut lines = Vec::new();
-            let value = match &device {
-                Some(id) => create_hstring(&mm_to_persisted(id))?,
-                None => std::ptr::null_mut(),
-            };
-            for pid in &pids {
-                let hr = policy_set(factory, *pid, role, value);
-                let lines_push = format!("pid={pid} hr=0x{hr:08X}");
-                lines.push(lines_push);
-            }
-            if !value.is_null() {
-                let _ = combase::WindowsDeleteString(value);
-            }
-            Ok(lines)
-        });
-        out.unwrap_or_default()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (pids, device_id, role);
-        Vec::new()
     }
 }
 

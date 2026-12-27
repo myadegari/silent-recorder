@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -230,7 +231,10 @@ class L10n {
     "msg.routeFailed": ["تغییر خودکار خروجی نشد", "Could not switch the app output"],
     "msg.noSource": ["منبعی انتخاب نشده است. اول «کل صفحه» یا یکی از پنجره‌های باز را انتخاب کنید.", "No source selected. Pick \"Entire screen\" or one of the open windows first."],
     "msg.audioElsewhereA": ["شروع نشد: صدای این برنامه هنوز روی ", "Did not start: this app still plays on "],
-    "msg.audioElsewhereB": [" پخش می‌شود، پس فایل بی‌صدا می‌شد. خروجی برنامه خودکار روی CABLE Input گذاشته شده است؛ اگر برنامه در حال پخش است، چند لحظه صبر کنید یا پخش را دوباره شروع کنید. اگر درست نشد، در Volume Mixer ویندوز خروجی آن را روی CABLE Input بگذارید.", ", so the file would be silent. The app output was switched to CABLE Input automatically; if the app is playing, wait a moment or restart playback. If that does not work, set its output to CABLE Input in the Windows Volume Mixer."],
+    "msg.audioElsewhereB": [" پخش می‌شود، پس فایل بی‌صدا می‌شد. خروجی برنامه خودکار به کابل منتقل نشد؛ در Volume Mixer ویندوز خروجی آن را روی CABLE Input بگذارید و دوباره شروع کنید.", ", so the file would be silent. Switching the app output to the cable did not work. Set its output to CABLE Input in the Windows Volume Mixer, then start again."],
+    "msg.recordLost": ["ضبط ناخواسته تمام شد", "Recording stopped unexpectedly"],
+    "msg.audioFailed": ["صدای برنامه گرفته نشد", "Could not capture the audio"],
+    "msg.engineExited": ["موتور برنامه بسته شد. «تلاش دوباره» را بزنید.", "The engine stopped. Press \"Try again\"."],
     "msg.startFailed": ["شروع نشد", "Did not start"],
     "msg.saved": ["ذخیره شد", "Saved"],
     "msg.stopFailed": ["توقف ناموفق", "Stop failed"],
@@ -279,6 +283,9 @@ class L10n {
     "windowLock.caption": ["از کوچک شدن پنجره جلوگیری شود", "Stops the window from being minimized"],
     "card.audio": ["صدا", "Audio"],
     "field.audioBitrate": ["بیت‌ریت صدا", "Audio bitrate"],
+    "field.muteOutput": ["بی‌صدا کردن بلندگوها", "Mute speakers"],
+    "muteOutput.caption": ["صدای بلندگوها هنگام ضبط قطع شود", "Mute the speakers while recording"],
+    "output.reveal": ["نمایش در پوشه", "Show in folder"],
     "card.output": ["خروجی", "Output"],
     "output.pick": ["انتخاب پوشه…", "Choose folder…"],
     "page.title": ["ضبط", "Record"],
@@ -391,20 +398,44 @@ class _RecorderPageState extends State<RecorderPage> {
     return File('$base\\SilentRecorder\\settings.json');
   }
 
-  Future<void> _loadLang() async {
+  /// Loads every saved setting: language, output folder, video/audio
+  /// choices and the switches. Missing or bad values keep the defaults.
+  Future<void> _loadSettings() async {
     var lang = AppLang.fa;
     var lockWindow = true;
     try {
       final f = _settingsFile;
       if (await f.exists()) {
-        final text = await f.readAsString();
-        final m = RegExp(r'"lang"\s*:\s*"(fa|en)"').firstMatch(text);
-        if (m != null) {
-          lang = m.group(1) == 'en' ? AppLang.en : AppLang.fa;
-        }
-        final w = RegExp(r'"windowLock"\s*:\s*(true|false)').firstMatch(text);
-        if (w != null) {
-          lockWindow = w.group(1) == 'true';
+        final data = jsonDecode(await f.readAsString());
+        if (data is Map<String, dynamic>) {
+          final l = data['lang'];
+          if (l == 'en') lang = AppLang.en;
+          if (l == 'fa') lang = AppLang.fa;
+          final w = data['windowLock'];
+          if (w is bool) lockWindow = w;
+          final dir = data['outputDir'];
+          if (dir is String && dir.trim().isNotEmpty) _outputDir = dir;
+          final q = data['quality'];
+          if (q is int && q >= 0 && q < _qualityOptions.length) {
+            final o = _qualityOptions[q];
+            _quality = (o.$2, o.$3, o.$4);
+          }
+          final fps = data['fps'];
+          if (fps is int && fps >= 15 && fps <= 60) _fps = fps;
+          final vk = data['videoKbps'];
+          if (vk is int && vk >= 500 && vk <= 30000) _videoKbps = vk;
+          final ak = data['audioKbps'];
+          if (ak is int && ak >= 64 && ak <= 320) _audioKbps = ak;
+          final am = data['audioMode'];
+          if (am is String) {
+            for (final m in AudioMode.values) {
+              if (m.name == am) _audioMode = m;
+            }
+          }
+          final dm = data['drawMouse'];
+          if (dm is bool) _drawMouse = dm;
+          final mo = data['muteOutput'];
+          if (mo is bool) _muteOutput = mo;
         }
       }
     } catch (_) {}
@@ -420,8 +451,20 @@ class _RecorderPageState extends State<RecorderPage> {
     try {
       final f = _settingsFile;
       await f.parent.create(recursive: true);
-      await f.writeAsString(
-          '{"lang":"${_lang.name}","windowLock":$_lockWindow}');
+      final quality =
+          _qualityOptions.indexWhere((o) => o.$4 == _quality.$3);
+      await f.writeAsString(jsonEncode({
+        'lang': _lang.name,
+        'windowLock': _lockWindow,
+        if (_outputDir != null) 'outputDir': _outputDir,
+        'quality': quality < 0 ? 1 : quality,
+        'fps': _fps,
+        'videoKbps': _videoKbps,
+        'audioKbps': _audioKbps,
+        'audioMode': _audioMode.name,
+        'drawMouse': _drawMouse,
+        'muteOutput': _muteOutput,
+      }));
     } catch (_) {}
   }
 
@@ -457,6 +500,11 @@ class _RecorderPageState extends State<RecorderPage> {
   bool _loading = true;
   String? _engineError;
 
+  static const _qualityOptions = [
+    ('480p', 854, 480, 480),
+    ('720p', 1280, 720, 720),
+    ('1080p', 1920, 1080, 1080),
+  ];
   (int, int, int) _quality = (1280, 720, 720);
   int _fps = 30;
   int _videoKbps = 6000;
@@ -464,6 +512,7 @@ class _RecorderPageState extends State<RecorderPage> {
   AudioMode _audioMode = AudioMode.app;
   bool _drawMouse = true;
   bool _lockWindow = true;
+  bool _muteOutput = false;
   String? _outputDir;
 
   /// Default output folder shown before the user picks one. Matches the
@@ -497,14 +546,17 @@ class _RecorderPageState extends State<RecorderPage> {
 
   String? _message;
   bool _messageOk = true;
+  String _audioErrorShown = '';
   StreamSubscription<Map<String, dynamic>>? _eventSub;
   Timer? _statusTimer;
   Timer? _routingTimer;
+  Timer? _windowTimer;
+  Future<void>? _settingsReady;
 
   @override
   void initState() {
     super.initState();
-    _loadLang();
+    _settingsReady = _loadSettings();
     _boot();
   }
 
@@ -519,25 +571,8 @@ class _RecorderPageState extends State<RecorderPage> {
   Future<void> _boot() async {
     try {
       await engine.start();
-      engine.events.listen((msg) {
-        if (msg['event'] == 'driver') {
-          final state =
-              DriverState.fromJson((msg['state'] as Map<String, dynamic>?) ?? {});
-          if (!mounted) return;
-          setState(() => _driver = state);
-          if (state.kind == 'done') {
-            _message = t('msg.driverInstalled');
-            _messageOk = true;
-            _detectCable();
-          } else if (state.kind == 'reboot') {
-            _message = t('msg.driverReboot');
-            _messageOk = true;
-          } else if (state.kind == 'failed') {
-            _message = '${t('msg.driverFailed')}: ${state.error}';
-            _messageOk = false;
-          }
-        }
-      });
+      _eventSub?.cancel();
+      _eventSub = engine.events.listen(_onEngineEvent);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -547,11 +582,47 @@ class _RecorderPageState extends State<RecorderPage> {
       }
       return;
     }
+    await _settingsReady;
     await _refreshAll();
-    if (mounted) setState(() => _loading = false);
+    if (!mounted) return;
+    setState(() => _loading = false);
     _startTimers();
     // Quiet background check; failures stay silent here.
     _checkUpdate(manual: false);
+  }
+
+  void _onEngineEvent(Map<String, dynamic> msg) {
+    if (!mounted) return;
+    if (msg['event'] == 'driver') {
+      final state =
+          DriverState.fromJson((msg['state'] as Map<String, dynamic>?) ?? {});
+      setState(() => _driver = state);
+      if (state.kind == 'done') {
+        _message = t('msg.driverInstalled');
+        _messageOk = true;
+        _detectCable();
+      } else if (state.kind == 'reboot') {
+        _message = t('msg.driverReboot');
+        _messageOk = true;
+      } else if (state.kind == 'failed') {
+        _message = '${t('msg.driverFailed')}: ${state.error}';
+        _messageOk = false;
+      }
+    } else if (msg['event'] == 'engine_exit') {
+      // The engine closed while the app was open: stop the local state
+      // and show the error screen with its retry button.
+      final details = engine.lastStderr.trim();
+      _statusTimer?.cancel();
+      _routingTimer?.cancel();
+      _windowTimer?.cancel();
+      _setTaskbarRecording(false);
+      setState(() {
+        _recording = false;
+        _engineError =
+            details.isEmpty ? t('msg.engineExited') : '${t('msg.engineExited')}\n$details';
+        _loading = false;
+      });
+    }
   }
 
   Future<void> _checkUpdate({required bool manual}) async {
@@ -623,6 +694,26 @@ class _RecorderPageState extends State<RecorderPage> {
       try {
         final s = await engine.recordingStatus();
         if (!mounted) return;
+        if (_recording && !s.recording) {
+          // ffmpeg or the audio path stopped the recording on its own.
+          setState(() {
+            _recording = false;
+            _lastFile = s.path.isNotEmpty ? s.path : _lastFile;
+            _message = s.error.isEmpty
+                ? t('msg.recordLost')
+                : '${t('msg.recordLost')}: ${s.error}';
+            _messageOk = false;
+          });
+          _setTaskbarRecording(false);
+          return;
+        }
+        if (s.audioError.isNotEmpty && _audioErrorShown != s.audioError) {
+          _audioErrorShown = s.audioError;
+          setState(() {
+            _message = '${t('msg.audioFailed')}: ${s.audioError}';
+            _messageOk = false;
+          });
+        }
         setState(() {
           _elapsed = s.elapsedSecs;
           _frames = s.frames;
@@ -633,6 +724,12 @@ class _RecorderPageState extends State<RecorderPage> {
     _routingTimer?.cancel();
     _routingTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _refreshRouting());
+    // Keep the window list current: a closed window leaves the list and
+    // clears the pick, and a newly opened window shows up without F5.
+    _windowTimer?.cancel();
+    _windowTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!_recording && _engineError == null) _refreshWindows();
+    });
   }
 
   @override
@@ -640,6 +737,7 @@ class _RecorderPageState extends State<RecorderPage> {
     _setTaskbarRecording(false);
     _statusTimer?.cancel();
     _routingTimer?.cancel();
+    _windowTimer?.cancel();
     _eventSub?.cancel();
     engine.shutdown();
     super.dispose();
@@ -746,6 +844,7 @@ class _RecorderPageState extends State<RecorderPage> {
     final old = _audioMode;
     if (mode == old) return;
     setState(() => _audioMode = mode);
+    await _saveSettings();
     if (mode == AudioMode.cable) {
       final pid = _selectedPid;
       if (pid != null) await _routeToCable(pid);
@@ -766,7 +865,16 @@ class _RecorderPageState extends State<RecorderPage> {
     }
     if (!_screenMode && _audioMode == AudioMode.cable && _cable != null && pid != null) {
       try {
-        final r = await engine.routing(pid);
+        var r = await engine.routing(pid);
+        if (r.kind == 'elsewhere') {
+          // The app plays on another device (restarted, or output changed):
+          // switch it to the cable now. The engine also does this, as a
+          // second guard.
+          await engine.routeToCable(pid);
+          if (mounted) setState(() => _routed = true);
+          r = await engine.routing(pid);
+        }
+        if (!mounted) return;
         setState(() => _routing = r);
         if (r.kind == 'elsewhere') {
           setState(() {
@@ -784,7 +892,21 @@ class _RecorderPageState extends State<RecorderPage> {
       AudioMode.system => 'system',
       AudioMode.none => 'none',
     };
-    final outputPath = _outputDir == null ? '' : '$_outputDir\\recording.mp4';
+    // One fresh file per recording: never overwrite an earlier one.
+    var outputPath = '';
+    if (_outputDir != null) {
+      final now = DateTime.now();
+      String two(int v) => v.toString().padLeft(2, '0');
+      final stamp = '${now.year}${two(now.month)}${two(now.day)}'
+          '-${two(now.hour)}${two(now.minute)}${two(now.second)}';
+      var candidate = '$_outputDir\\recording-$stamp.mp4';
+      var n = 1;
+      while (File(candidate).existsSync()) {
+        candidate = '$_outputDir\\recording-$stamp-$n.mp4';
+        n++;
+      }
+      outputPath = candidate;
+    }
     try {
       final path = await engine.startRecording({
         'source_kind': _screenMode ? 'screen' : 'window',
@@ -798,12 +920,13 @@ class _RecorderPageState extends State<RecorderPage> {
         'audio_kbps': _audioKbps,
         'draw_mouse': _drawMouse,
         'lock_window': !_screenMode && _lockWindow,
-        'mute_output': false,
+        'mute_output': _muteOutput,
         if (outputPath.isNotEmpty) 'output_path': outputPath,
       });
       if (!mounted) return;
       setState(() {
         _recording = true;
+        _audioErrorShown = '';
         _lastFile = path;
         _elapsed = 0;
         _frames = 0;
@@ -864,16 +987,8 @@ class _RecorderPageState extends State<RecorderPage> {
     String? path;
     try {
       path = await engine.pickSetupFile();
-      if (path == null) {
-        await engine.installDriverManual(null);
-        if (!mounted) return;
-        setState(() {
-          _message =
-              t('msg.installStarted');
-          _messageOk = true;
-        });
-        return;
-      }
+      // Cancel in the file picker means cancel the whole action.
+      if (path == null) return;
       await engine.installDriverManual(path);
       if (!mounted) return;
       setState(() {
@@ -1351,6 +1466,8 @@ class _RecorderPageState extends State<RecorderPage> {
       return const SizedBox.shrink();
     }
     final downloading = _updateProgress >= 0;
+    final installing = _updateProgress == -2;
+    final busy = downloading || installing;
     final canDownload = info.downloadUrl.isNotEmpty;
     final pct = _updateProgress > 1 ? 1.0 : _updateProgress;
     return Padding(
@@ -1361,7 +1478,7 @@ class _RecorderPageState extends State<RecorderPage> {
         '${t('update.availableTitle')} — ${info.version}'
         '${info.sizeBytes > 0 ? ' (${_fmtSize(info.sizeBytes)})' : ''}',
         actions: [
-          if (!downloading)
+          if (!busy)
             ElevatedButton(
               onPressed: _downloadAndInstallUpdate,
               style: _primaryStyle,
@@ -1369,30 +1486,33 @@ class _RecorderPageState extends State<RecorderPage> {
                   ? t('update.download')
                   : t('update.openPage')),
             ),
-          if (!downloading)
+          if (!busy)
             TextButton(
               onPressed: () => setState(() => _updateDismissed = true),
               style: _ghostStyle,
               child: Text(t('update.later')),
             ),
-          if (downloading)
+          if (busy)
             SizedBox(
               width: 140,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(t('update.downloading'), style: _captionDim),
-                  const SizedBox(height: 6),
-                  LinearProgressIndicator(
-                    value: pct >= 0 && pct <= 1 ? pct : null,
-                    color: accent,
-                  ),
+                  Text(installing ? t('update.installing') : t('update.downloading'),
+                      style: _captionDim),
+                  if (!installing) ...[
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                      value: pct >= 0 && pct <= 1 ? pct : null,
+                      color: accent,
+                    ),
+                  ],
                 ],
               ),
             ),
         ],
-        onClose: downloading
+        onClose: busy
             ? null
             : () => setState(() => _updateDismissed = true),
       ),
@@ -1413,12 +1533,16 @@ class _RecorderPageState extends State<RecorderPage> {
           _settingRow(t('field.quality'), _segmentedQuality(recording)),
           const SizedBox(height: 12),
           _sliderRow(t('field.fps'), _fps.roundToDouble(), 15, 60, 1,
-              (v) => '${v.toInt()} fps', recording,
-              (v) => setState(() => _fps = v.toInt())),
+              (v) => '${v.toInt()} fps', recording, (v) {
+            setState(() => _fps = v.toInt());
+            _saveSettings();
+          }),
           const SizedBox(height: 12),
           _sliderRow(t('field.videoBitrate'), _videoKbps.toDouble(), 500, 30000, 250,
-              (v) => '${v.toInt()} kbps', recording,
-              (v) => setState(() => _videoKbps = v.toInt())),
+              (v) => '${v.toInt()} kbps', recording, (v) {
+            setState(() => _videoKbps = v.toInt());
+            _saveSettings();
+          }),
           // 4 + 8px of the taller hit box keeps the switch and label at the
           // same height as before, while the tap area grows to 40px.
           const SizedBox(height: 4),
@@ -1447,7 +1571,10 @@ class _RecorderPageState extends State<RecorderPage> {
                         excludeFromSemantics: true,
                         onTap: recording
                             ? null
-                            : () => setState(() => _drawMouse = !_drawMouse),
+                            : () {
+                                setState(() => _drawMouse = !_drawMouse);
+                                _saveSettings();
+                              },
                         child: Center(
                           child: _FocusOutline(
                             radius: 10,
@@ -1457,8 +1584,10 @@ class _RecorderPageState extends State<RecorderPage> {
                                 value: _drawMouse,
                                 onChanged: recording
                                     ? null
-                                    : (v) =>
-                                        setState(() => _drawMouse = v),
+                                    : (v) {
+                                        setState(() => _drawMouse = v);
+                                        _saveSettings();
+                                      },
                               ),
                             ),
                           ),
@@ -1535,8 +1664,61 @@ class _RecorderPageState extends State<RecorderPage> {
           if (_audioMode != AudioMode.none) ...[
             const SizedBox(height: 12),
             _sliderRow(t('field.audioBitrate'), _audioKbps.toDouble(), 64, 320, 32,
-                (v) => '${v.toInt()} kbps', recording,
-                (v) => setState(() => _audioKbps = v.toInt())),
+                (v) => '${v.toInt()} kbps', recording, (v) {
+              setState(() => _audioKbps = v.toInt());
+              _saveSettings();
+            }),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                ExcludeSemantics(
+                  child: SizedBox(
+                      width: 120,
+                      child: Text(t('field.muteOutput'),
+                          style: TextStyle(fontSize: 14, color: textDim))),
+                ),
+                MergeSemantics(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 42,
+                        height: 40,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          excludeFromSemantics: true,
+                          onTap: recording
+                              ? null
+                              : () {
+                                  setState(() => _muteOutput = !_muteOutput);
+                                  _saveSettings();
+                                },
+                          child: Center(
+                            child: _FocusOutline(
+                              radius: 10,
+                              child: Semantics(
+                                label: t('field.muteOutput'),
+                                child: _Switch(
+                                  value: _muteOutput,
+                                  onChanged: recording
+                                      ? null
+                                      : (v) {
+                                          setState(() => _muteOutput = v);
+                                          _saveSettings();
+                                        },
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(t('muteOutput.caption')),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ],
           const SizedBox(height: 4),
           _audioExplanation(recording),
@@ -1554,6 +1736,7 @@ class _RecorderPageState extends State<RecorderPage> {
                         final picked = await engine.pickFolder();
                         if (picked != null && mounted) {
                           setState(() => _outputDir = picked);
+                          await _saveSettings();
                         }
                       },
                 style: _secondaryStyle,
@@ -1655,7 +1838,19 @@ class _RecorderPageState extends State<RecorderPage> {
                   cards,
                   if (_lastFile != null) ...[
                     const SizedBox(height: 16),
-                    SelectableText(_lastFile!, style: _captionDim),
+                    Row(
+                      children: [
+                        Expanded(
+                            child: SelectableText(_lastFile!,
+                                style: _captionDim)),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: () => engine.showInFolder(_lastFile!),
+                          style: _ghostStyle,
+                          child: Text(t('output.reveal')),
+                        ),
+                      ],
+                    ),
                   ],
                 ],
               ),
@@ -1688,11 +1883,7 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   Widget _segmentedQuality(bool recording) {
-    const options = [
-      ('480p', 854, 480, 480),
-      ('720p', 1280, 720, 720),
-      ('1080p', 1920, 1080, 1080),
-    ];
+    const options = _qualityOptions;
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -1715,8 +1906,10 @@ class _RecorderPageState extends State<RecorderPage> {
                   borderRadius: BorderRadius.circular(7),
                   onTap: recording
                       ? null
-                      : () => setState(
-                          () => _quality = (q.$2, q.$3, q.$4)),
+                      : () {
+                          setState(() => _quality = (q.$2, q.$3, q.$4));
+                          _saveSettings();
+                        },
                   child: _FocusOutline(
                     radius: 7,
                     child: Container(

@@ -72,6 +72,8 @@ pub struct ActiveRecording {
     /// Keeps the recorded window restored; released when recording ends.
     minimize_lock: Option<crate::win::MinimizeLock>,
     stderr_tail: Arc<std::sync::Mutex<Vec<String>>>,
+    /// First audio capture error, when the audio path failed after start.
+    audio_error: Arc<std::sync::Mutex<Option<String>>>,
     /// Direct window capture (window mode only). Stopped before ffmpeg ends.
     capture: Option<crate::wgc::CaptureHandle>,
     /// Forwards captured frames to the video pipe; joined on stop.
@@ -150,9 +152,18 @@ fn fit_frame_to_fixed(
     let fit_h = fit_h.min(dst_h);
     let off_x = ((dst_w - fit_w) / 2) as usize;
     let off_y = ((dst_h - fit_h) / 2) as usize;
+    // A smaller frame is only centered: copy whole rows, no scaling math.
+    if scale >= 1.0 {
+        let row = fit_w as usize * 4;
+        for dy in 0..fit_h as usize {
+            let src_row = dy * src_stride;
+            let dst_row = (off_y + dy) * dst_stride + off_x * 4;
+            out[dst_row..dst_row + row]
+                .copy_from_slice(&src_bgra[src_row..src_row + row]);
+        }
+        return Some(());
+    }
     for dy in 0..fit_h as usize {
-        // Nearest neighbor by center mapping. When scale is 1 this is
-        // an exact row copy for a smaller frame.
         let sy = (((dy as f64 + 0.5) / scale).floor() as i64).min(src_h as i64 - 1).max(0) as usize;
         let src_row = sy * src_stride;
         let dst_row = (off_y + dy) * dst_stride + off_x * 4;
@@ -304,26 +315,46 @@ fn spawn_audio(
     settings: Settings,
     mut stdin: std::process::ChildStdin,
     stop: Arc<AtomicBool>,
+    error: Arc<std::sync::Mutex<Option<String>>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use capture_system_or_process_audio::*;
-        let Ok(target) = build_target(&settings) else {
-            return;
+        let report = |msg: String| {
+            if let Ok(mut g) = error.lock() {
+                if g.is_none() {
+                    *g = Some(msg);
+                }
+            }
         };
-        let Ok(fmt) = Format::new(
+        let target = match build_target(&settings) {
+            Ok(t) => t,
+            Err(e) => {
+                report(format!("audio capture target: {e}"));
+                return;
+            }
+        };
+        let fmt = match Format::new(
             SampleType::I16,
             ByteOrder::Little,
             48_000,
             2,
             Layout::Known(Arc::from([Channel::FrontLeft, Channel::FrontRight])),
-        ) else {
-            return;
+        ) {
+            Ok(f) => f,
+            Err(e) => {
+                report(format!("audio format: {e}"));
+                return;
+            }
         };
         let req = request(vec![target])
             .with_mixer_config(MixerConfig { silence_on_idle: true, ..Default::default() })
             .with_output_converter(Some(OutputConverterConfig::new(fmt, DitherMode::Tpdf)));
-        let Ok(mut manager) = CaptureManager::open(req) else {
-            return;
+        let mut manager = match CaptureManager::open(req) {
+            Ok(m) => m,
+            Err(e) => {
+                report(format!("audio capture did not start: {e}"));
+                return;
+            }
         };
         let mut buf = vec![0u8; 480 * 4];
         while !stop.load(Ordering::Relaxed) {
@@ -384,6 +415,12 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
     let has_audio = settings.audio_mode == "app"
         || settings.audio_mode == "cable"
         || settings.audio_mode == "system";
+    // Validate the audio target now, so a bad target fails the start
+    // instead of producing a silent file.
+    #[cfg(windows)]
+    if has_audio {
+        build_target(&settings)?;
+    }
     let ffmpeg = ffmpeg_path();
 
     // One capture session for the whole recording. Frames go to a channel;
@@ -451,7 +488,6 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
     let pipe_server: Option<()> = None;
 
     let mut cmd = Command::new(&ffmpeg);
-    let mut cmd = Command::new(&ffmpeg);
     cmd.args(&args)
         .stdin(if has_audio { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::null())
@@ -508,8 +544,15 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
             };
             let mut buf = vec![0u8; fw as usize * 4 * fh as usize];
             while let Ok(frame) = frame_rx.recv() {
-                if fit_frame_to_fixed(frame.width, frame.height, &frame.bgra, fw, fh, &mut buf)
-                    .is_none()
+                if fit_frame_to_fixed(
+                    frame.width,
+                    frame.height,
+                    frame.bgra.as_slice(),
+                    fw,
+                    fh,
+                    &mut buf,
+                )
+                .is_none()
                 {
                     continue;
                 }
@@ -543,11 +586,18 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
     };
 
     let mut stdin_handle = None;
+    let audio_error: Arc<std::sync::Mutex<Option<String>>> =
+        Arc::new(std::sync::Mutex::new(None));
     let audio_thread = if has_audio {
         let stdin = child.stdin.take().ok_or("ffmpeg stdin unavailable")?;
         #[cfg(windows)]
         {
-            Some(spawn_audio(settings.clone(), stdin, stop_flag.clone()))
+            Some(spawn_audio(
+                settings.clone(),
+                stdin,
+                stop_flag.clone(),
+                audio_error.clone(),
+            ))
         }
         #[cfg(not(windows))]
         {
@@ -578,6 +628,7 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         maximize_guard,
         minimize_lock,
         stderr_tail: tail,
+        audio_error,
         capture,
         writer_thread,
         output_path: settings.output_path,
@@ -631,6 +682,16 @@ pub fn stop(rec: &mut ActiveRecording) -> Result<String, String> {
 }
 
 impl ActiveRecording {
+    /// True while ffmpeg is still running.
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// First audio capture error, if the audio path failed after start.
+    pub fn audio_error(&self) -> Option<String> {
+        self.audio_error.lock().ok().and_then(|g| g.clone())
+    }
+
     pub fn progress(&self) -> Progress {
         let elapsed_secs = self.started.elapsed().as_secs();
         let size_bytes = std::fs::metadata(&self.output_path).map(|m| m.len()).unwrap_or(0);

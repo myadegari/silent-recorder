@@ -53,3 +53,7 @@ Filename: "{app}\sr-engine.exe"; Parameters: "--install-driver"; Description: "D
 
 [UninstallRun]
 ; Leave the VB-CABLE driver in place on uninstall: other apps may use it too.
+
+[UninstallDelete]
+; The saved app settings (language, output folder, choices) go with the app.
+Type: filesandordirs; Name: "{userappdata}\SilentRecorder"

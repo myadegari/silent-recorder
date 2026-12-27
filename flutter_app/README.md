@@ -1,17 +1,12 @@
-# silent_recorder_ui
+# Silent Recorder UI
 
-A new Flutter project.
+The Flutter interface of Silent Recorder (Windows). It talks to the Rust
+engine `sr-engine.exe` over stdin/stdout, one JSON object per line.
 
-## Getting Started
+- `lib/main.dart`: the single page UI, design tokens and the Persian/English
+  strings.
+- `lib/engine_client.dart`: starts the engine and sends commands to it.
+- `lib/update_checker.dart`: checks GitHub Releases, downloads the setup file
+  and starts it with the user's OK.
 
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+See the top-level `README.md` for build steps and the rest of the project.

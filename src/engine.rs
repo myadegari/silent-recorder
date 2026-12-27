@@ -30,6 +30,66 @@ fn send(out: &Out, value: Value) {
     let _ = out.send(value.to_string());
 }
 
+/// Build number of the running Windows (for example 19045), or None when it
+/// cannot be read. RtlGetVersion reports the real version without a manifest.
+#[cfg(windows)]
+fn windows_build_number() -> Option<u32> {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+    }
+    type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoW) -> i32;
+    extern "system" {
+        fn GetModuleHandleW(module: *const u16) -> *mut core::ffi::c_void;
+        fn GetProcAddress(
+            module: *mut core::ffi::c_void,
+            name: *const u8,
+        ) -> *const core::ffi::c_void;
+    }
+    unsafe {
+        let ntdll: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+        let module = GetModuleHandleW(ntdll.as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(module, b"RtlGetVersion\0".as_ptr());
+        if proc.is_null() {
+            return None;
+        }
+        let f: RtlGetVersionFn = std::mem::transmute(proc);
+        let mut info: OsVersionInfoW = std::mem::zeroed();
+        info.size = std::mem::size_of::<OsVersionInfoW>() as u32;
+        if f(&mut info) == 0 {
+            Some(info.build)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn windows_build_number() -> Option<u32> {
+    None
+}
+
+/// Recording needs Windows 10 version 1903 (build 18362) or newer for
+/// Windows Graphics Capture. Returns a clear error on older builds.
+fn check_windows_support() -> Result<(), String> {
+    if let Some(build) = windows_build_number() {
+        if build < 18362 {
+            return Err(format!(
+                "This Windows version (build {build}) is too old. Silent Recorder needs Windows 10 version 1903 (build 18362) or newer."
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn reply(out: &Out, id: Value, ok: bool, payload: Value) {
     let mut m = serde_json::Map::new();
     m.insert("id".into(), id);
@@ -82,6 +142,7 @@ impl Engine {
     }
 
     fn start_recording(&mut self, req: &Value) -> Result<Value, String> {
+        check_windows_support()?;
         if self.rec.is_some() {
             return Err("already recording".into());
         }
@@ -159,7 +220,25 @@ impl Engine {
                 .ok_or_else(|| "virtual cable is not installed".to_string())?;
             audio_device = cable.id.clone();
             if let win::Routing::Elsewhere(name) = win::routing_for(pid, &cable.id) {
-                return Err(format!("STILL_ELSEWHERE:{name}"));
+                // The app plays on another device (restarted, or output was
+                // changed): switch its output to the cable now and remember
+                // the old route so it is restored when the app closes.
+                self.restore_route();
+                self.previous_output = win::persisted_output_device(pid);
+                let pids = win::process_pids_with_same_name(pid);
+                win::set_output_device(&pids, Some(&cable.id))?;
+                self.routed_pid = Some(pid);
+                let mut on_cable = false;
+                for _ in 0..10 {
+                    if matches!(win::routing_for(pid, &cable.id), win::Routing::OnCable) {
+                        on_cable = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if !on_cable {
+                    return Err(format!("STILL_ELSEWHERE:{name}"));
+                }
             }
         }
         let output = req
@@ -211,7 +290,10 @@ impl Engine {
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
         let result: Result<Value, String> = (|| match cmd {
-            "ping" => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
+            "ping" => {
+                check_windows_support()?;
+                Ok(json!({"version": env!("CARGO_PKG_VERSION")}))
+            }
             "list_windows" => {
                 let windows: Vec<Value> = win::list_windows()
                     .iter()
@@ -253,19 +335,41 @@ impl Engine {
                 Some(mut rec) => Ok(json!({"path": recorder::stop(&mut rec)?})),
                 None => Err("not recording".into()),
             },
-            "recording_status" => Ok(match &self.rec {
-                Some(rec) => {
-                    let p = rec.progress();
-                    json!({
-                        "recording": true,
-                        "elapsed_secs": p.elapsed_secs,
-                        "frames": p.frames,
-                        "size_bytes": p.size_bytes,
-                        "path": rec.output_path,
-                    })
+            "recording_status" => {
+                let alive = self.rec.as_mut().map(|r| r.is_alive());
+                match alive {
+                    Some(true) => {
+                        let rec = self.rec.as_ref().unwrap();
+                        let p = rec.progress();
+                        json!({
+                            "recording": true,
+                            "elapsed_secs": p.elapsed_secs,
+                            "frames": p.frames,
+                            "size_bytes": p.size_bytes,
+                            "path": rec.output_path,
+                            "audio_error": rec.audio_error(),
+                        })
+                    }
+                    Some(false) => {
+                        // ffmpeg ended on its own (crash, or the audio pipe
+                        // closed after an audio failure). Release the guards
+                        // and tell the UI, instead of showing a timer that
+                        // keeps running.
+                        let mut rec = self.rec.take().unwrap();
+                        let reason = rec
+                            .audio_error()
+                            .unwrap_or_else(|| "ffmpeg stopped unexpectedly".to_string());
+                        let _ = recorder::stop(&mut rec);
+                        json!({"recording": false, "error": format!("recording stopped: {reason}")})
+                    }
+                    None => json!({"recording": false}),
                 }
-                None => json!({"recording": false}),
-            }),
+            }
+            "show_in_folder" => {
+                let path = req.get("path").and_then(Value::as_str).unwrap_or("");
+                win::show_in_folder(path)?;
+                Ok(json!({}))
+            }
             "install_driver" => Ok(json!({
                 "started": driver::start_background(self.driver_job.clone())
             })),

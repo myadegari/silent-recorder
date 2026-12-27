@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "silent-recorder"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "capture-system-or-process-audio",
  "rfd",

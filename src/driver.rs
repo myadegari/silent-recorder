@@ -126,32 +126,37 @@ pub fn download_sync() -> Result<PathBuf, String> {
 /// Prints one line per state so the installer log stays readable.
 pub fn run_cli_install() -> i32 {
     let state = new_shared();
-    let thread_state = state.clone();
-    std::thread::spawn(move || {
-        let mut last = String::new();
-        loop {
-            let key = thread_state.lock().unwrap().key().to_string();
-            if key != last {
-                println!("DRIVER_JOB {key}");
-                last = key;
-            }
-            if !thread_state.lock().unwrap().is_busy() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(150));
+    let worker_state = state.clone();
+    // The job runs on a worker so this thread can print every state change
+    // until the worker finishes.
+    let worker = std::thread::spawn(move || run(&worker_state, true));
+    let mut last = String::new();
+    loop {
+        let key = state.lock().unwrap().key().to_string();
+        if key != last {
+            println!("DRIVER_JOB {key}");
+            last = key;
         }
-    });
-    match run(&state, true) {
-        Ok(true) => {
+        if worker.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    match worker.join() {
+        Ok(Ok(true)) => {
             println!("DRIVER_READY");
             0
         }
-        Ok(false) => {
+        Ok(Ok(false)) => {
             println!("DRIVER_NEEDS_REBOOT");
             0
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             eprintln!("DRIVER_ERROR {e}");
+            4
+        }
+        Err(_) => {
+            eprintln!("DRIVER_ERROR worker thread failed");
             4
         }
     }
@@ -171,6 +176,8 @@ fn run(state: &SharedState, launch_installer: bool) -> Result<bool, String> {
     crate::win::install_driver_package(&setup.to_string_lossy())?;
     set(state, JobState::WaitingInstaller);
     wait_for_vendor_setup();
+    // The unpacked driver pack is not needed after the installer closes.
+    let _ = std::fs::remove_dir_all(cache_dir());
     if crate::win::find_cable_device().is_some() {
         set(state, JobState::Done);
         Ok(true)

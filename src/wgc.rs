@@ -49,12 +49,15 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 
 
 /// One captured frame: packed BGRA, top row first.
+/// The pixel buffer is shared (Arc) so the last-frame copy for a static
+/// window costs one pointer, not a full frame copy.
 #[cfg(windows)]
+#[derive(Clone)]
 pub struct CapturedFrame {
     pub width: u32,
     pub height: u32,
     /// RGBA order per pixel is B,G,R,A in memory (BGRA output).
-    pub bgra: Vec<u8>,
+    pub bgra: Arc<Vec<u8>>,
 }
 
 /// Handle to a running capture. Dropping the flag stops the thread.
@@ -359,11 +362,7 @@ where
                         continue;
                     }
                     if let Ok(captured) = read_frame(&frame, &d3d_device, &d3d_context, content_size) {
-                        last = Some(CapturedFrame {
-                            width: captured.width,
-                            height: captured.height,
-                            bgra: captured.bgra.clone(),
-                        });
+                        last = Some(captured.clone());
                         last_sent = Instant::now();
                         on_frame(captured);
                     }
@@ -374,11 +373,7 @@ where
                     }
                     if let Some(f) = &last {
                         if last_sent.elapsed() >= interval {
-                            on_frame(CapturedFrame {
-                                width: f.width,
-                                height: f.height,
-                                bgra: f.bgra.clone(),
-                            });
+                            on_frame(f.clone());
                             last_sent = Instant::now();
                         }
                     }
@@ -468,7 +463,7 @@ unsafe fn read_frame(
         Ok(CapturedFrame {
             width,
             height,
-            bgra,
+            bgra: Arc::new(bgra),
         })
     }
 }

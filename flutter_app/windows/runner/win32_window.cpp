@@ -186,10 +186,16 @@ Win32Window::MessageHandler(HWND hwnd,
                             LPARAM const lparam) noexcept {
   switch (message) {
     case WM_GETMINMAXINFO: {
-      // Keep the layout usable at the minimum window size.
+      // Keep the layout usable at the minimum window size. The design
+      // minimum (880 x 640) is in logical pixels, so scale it by the
+      // window's DPI to get the physical tracking size.
       MINMAXINFO* info = reinterpret_cast<MINMAXINFO*>(lparam);
-      info->ptMinTrackSize.x = 880;
-      info->ptMinTrackSize.y = 640;
+      UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+      if (dpi == 0) {
+        dpi = 96;
+      }
+      info->ptMinTrackSize.x = MulDiv(880, dpi, 96);
+      info->ptMinTrackSize.y = MulDiv(640, dpi, 96);
       return 0;
     }
 

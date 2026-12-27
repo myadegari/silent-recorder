@@ -40,7 +40,7 @@ Dark (default for the dark Windows theme):
 | `strokeColor` | `rgba(255,255,255,0.10)` | Hairline borders |
 | `strokeStrong` | `rgba(255,255,255,0.18)` | Hairline where it must read (picked tile) |
 | `textDim` | `#A1A1A6` | Secondary text, labels |
-| `textFaint` | `#6E6E73` | Disabled text, "+" between keycaps |
+| `textFaint` | `#6E6E73` | Disabled text, quiet info icons |
 | `pillFill` | `#38383C` | Picked segment (with a hairline outline) |
 | `disabledText` | `#8A8A8F` | Disabled label (4.6:1 on the disabled fill) |
 | `focus` | `#D90052` at 32% | Keyboard focus fill/overlay |
@@ -92,7 +92,7 @@ stay above 3:1. Focus uses the accent at 32% (dark) / 22% (light).
 - Page title: 26 / 600. Card title: 14 / 600. Sidebar title: 15 / 600.
 - Field labels: 14 / 400 in `textDim`. Values: 13 / 500 with tabular
   figures, right-aligned in a 72px column.
-- Sizes used: 11 (keycaps), 12 (captions), 13 (values, notes), 14 (body),
+- Sizes used: 12 (captions), 13 (values, notes), 14 (body),
   15 (sidebar title), 20 (error heading), 24 (timer), 26 (page title).
 - Timer: 24 / 600 with tabular figures. Captions: 12 / 400 at line-height 1.35.
 - Headlines use weight **600**, not 700 (Apple/Linear "quiet headline" rule;
@@ -138,9 +138,8 @@ stay above 3:1. Focus uses the accent at 32% (dark) / 22% (light).
 - **Icons**: Reicon (MIT, 24×24 grid, outline weight) rendered from raw
   SVG paths with `flutter_svg` and tinted to the local text colour. No
   Material icon glyphs are used in the UI.
-- **Keycaps**: 22px high, `cardFill` + hairline, radius 5, 11 / 500.
-  `Ctrl + Enter` sits left of the record button and is laid out LTR inside
-  the RTL page.
+- **Shortcut hints**: keyboard shortcuts (`Ctrl+Enter`, `F5`) appear as
+  tooltips and in the shortcut labels, never as keycap chips.
 
 ## 5. Layout Principles
 
@@ -211,7 +210,7 @@ keyboard focus is an accent tint (`focus`).
 - Persian is RTL, English is LTR. The whole page flips: sidebar side, row
   order, text alignment. The sidebar hairline uses `BorderDirectional(end:)`
   so it always faces the main panel.
-- Keycaps and shortcut hints stay LTR in both languages.
+- Shortcut names (keys) stay LTR in both languages.
 - All strings come from one table (`L10n` in `main.dart`), keyed by
   `area.name`. No literal UI text in widgets.
 
@@ -238,12 +237,21 @@ keyboard focus is an accent tint (`focus`).
 
 ## 11. Agent Prompt Guide
 
-Quick reference: canvas `#161617`, plane `#1C1C1E`, card `#232325`,
-elevated `#2E2E31`, well `#111112`, hairline `rgba(255,255,255,.10)`,
-text-dim `#A1A1A6`, accent `#FF2D6E`. Radii: 6 chip / 8 control / 12 card /
-pill. Type: Vazirmatn Soft, body 14, titles 600.
+Quick reference: two appearances from `AppPalette` in `main.dart`, chosen by
+the Windows app theme (`ThemeMode.system`).
 
-Prompt: "Keep the existing macOS-dark design system in DESIGN.md: dark-only,
-pink accent only for selection and record, hairline cards with radius 12,
-no shadows or gradients, Vazirmatn Soft at weight 600 for headings, RTL
-Persian labels, comfortable 8px spacing grid."
+Dark: canvas `#161617`, plane `#1C1C1E`, card `#232325`, elevated
+`#2E2E31`, well `#111112`, hairline `rgba(255,255,255,.10)`, text-dim
+`#A1A1A6`, accent `#D90052`.
+Light: canvas `#ECECEF`, plane `#F7F7F9`, card `#FFFFFF`, elevated
+`#EFEFF2`, well `#E1E1E6`, hairline `rgba(0,0,0,.10)`, text-dim `#6B6B70`,
+accent `#D6005A`.
+
+Radii: 6 chip / 8 control / 12 card / pill. Type: Vazirmatn Soft, body 14,
+titles 600.
+
+Prompt: "Keep the design system in DESIGN.md: light and dark palettes from
+AppPalette that follow the Windows theme, pink accent only for selection
+and record, hairline cards with radius 12, no shadows or gradients,
+Vazirmatn Soft at weight 600 for headings, RTL Persian labels, comfortable
+8px spacing grid."
