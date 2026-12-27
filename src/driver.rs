@@ -93,7 +93,7 @@ pub fn start_background(state: SharedState) -> bool {
         }
     }
     std::thread::spawn(move || {
-        let result = run(&state, true);
+        let result = run(&state);
         if let Err(e) = result {
             set(&state, JobState::Failed(e));
         }
@@ -108,7 +108,7 @@ pub fn run_cli_install() -> i32 {
     let worker_state = state.clone();
     // The job runs on a worker so this thread can print every state change
     // until the worker finishes.
-    let worker = std::thread::spawn(move || run(&worker_state, true));
+    let worker = std::thread::spawn(move || run(&worker_state));
     let mut last = String::new();
     loop {
         let key = state.lock().unwrap().key().to_string();
@@ -141,16 +141,13 @@ pub fn run_cli_install() -> i32 {
     }
 }
 
-fn run(state: &SharedState, launch_installer: bool) -> Result<bool, String> {
+fn run(state: &SharedState) -> Result<bool, String> {
     // Nothing to do when the cable is already on this computer.
     if crate::win::find_cable_device().is_some() {
         set(state, JobState::Done);
         return Ok(true);
     }
     let setup = download_and_unpack(state)?;
-    if !launch_installer {
-        return Ok(false);
-    }
     set(state, JobState::LaunchingInstaller);
     crate::win::install_driver_package(&setup.to_string_lossy())?;
     set(state, JobState::WaitingInstaller);

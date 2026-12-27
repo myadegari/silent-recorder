@@ -242,7 +242,6 @@ class L10n {
     "msg.driverBusy": ["نصب درایور از قبل در حال انجام است.", "The driver install is already running."],
     "msg.installFailed": ["شروع نصب نشد", "Could not start the install"],
     "msg.installStarted": ["نصب درایور شروع شد. تمامش کنید، ویندوز را ری‌استارت کنید و بعد «تشخیص دوباره» را بزنید.", "Driver install started. Finish it, restart Windows, then press \"Detect again\"."],
-    "msg.installerMissing": ["فایل نصب درایور پیدا نشد. فایل VBCABLE_Setup_x64.exe را انتخاب کنید.", "Driver setup file not found. Choose VBCABLE_Setup_x64.exe."],
     "common.close": ["بستن", "Close"],
     "common.cancel": ["لغو", "Cancel"],
     "update.check": ["بررسی آپدیت", "Check for updates"],
@@ -870,8 +869,7 @@ class _RecorderPageState extends State<RecorderPage> {
           // The app plays on another device (restarted, or output changed):
           // switch it to the cable now. The engine also does this, as a
           // second guard.
-          await engine.routeToCable(pid);
-          if (mounted) setState(() => _routed = true);
+          await _routeToCable(pid);
           r = await engine.routing(pid);
         }
         if (!mounted) return;
@@ -892,21 +890,7 @@ class _RecorderPageState extends State<RecorderPage> {
       AudioMode.system => 'system',
       AudioMode.none => 'none',
     };
-    // One fresh file per recording: never overwrite an earlier one.
-    var outputPath = '';
-    if (_outputDir != null) {
-      final now = DateTime.now();
-      String two(int v) => v.toString().padLeft(2, '0');
-      final stamp = '${now.year}${two(now.month)}${two(now.day)}'
-          '-${two(now.hour)}${two(now.minute)}${two(now.second)}';
-      var candidate = '$_outputDir\\recording-$stamp.mp4';
-      var n = 1;
-      while (File(candidate).existsSync()) {
-        candidate = '$_outputDir\\recording-$stamp-$n.mp4';
-        n++;
-      }
-      outputPath = candidate;
-    }
+    final outputPath = _newOutputPath();
     try {
       final path = await engine.startRecording({
         'source_kind': _screenMode ? 'screen' : 'window',
@@ -941,6 +925,24 @@ class _RecorderPageState extends State<RecorderPage> {
         _messageOk = false;
       });
     }
+  }
+
+  /// One fresh file per recording in the chosen folder: never overwrite
+  /// an earlier recording. Empty when the engine picks the default folder.
+  String _newOutputPath() {
+    final dir = _outputDir;
+    if (dir == null) return '';
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final stamp = '${now.year}${two(now.month)}${two(now.day)}'
+        '-${two(now.hour)}${two(now.minute)}${two(now.second)}';
+    var path = '$dir\\recording-$stamp.mp4';
+    var n = 1;
+    while (File(path).existsSync()) {
+      path = '$dir\\recording-$stamp-$n.mp4';
+      n++;
+    }
+    return path;
   }
 
   Future<void> _stopRecording() async {
@@ -984,36 +986,20 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   Future<void> _installManual() async {
-    String? path;
     try {
-      path = await engine.pickSetupFile();
+      final path = await engine.pickSetupFile();
       // Cancel in the file picker means cancel the whole action.
       if (path == null) return;
       await engine.installDriverManual(path);
       if (!mounted) return;
       setState(() {
-        _message =
-            t('msg.installStarted');
+        _message = t('msg.installStarted');
         _messageOk = true;
       });
-    } on EngineException catch (e) {
-      if (e.message == 'NO_PACK') {
-        if (!mounted) return;
-        setState(() {
-          _message =
-              t('msg.installerMissing');
-          _messageOk = false;
-        });
-      } else if (mounted) {
-        setState(() {
-          _message = '$e';
-          _messageOk = false;
-        });
-      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _message = '$e';
+        _message = '${t('msg.installFailed')}: $e';
         _messageOk = false;
       });
     }
@@ -1543,116 +1529,22 @@ class _RecorderPageState extends State<RecorderPage> {
             setState(() => _videoKbps = v.toInt());
             _saveSettings();
           }),
-          // 4 + 8px of the taller hit box keeps the switch and label at the
-          // same height as before, while the tap area grows to 40px.
           const SizedBox(height: 4),
-          Row(
-            children: [
-              // The visible label is hidden from semantics; the switch
-              // carries the field name, so it is read once and only once.
-              ExcludeSemantics(
-                child: SizedBox(
-                    width: 120,
-                    child: Text(t('field.mouse'),
-                        style: TextStyle(fontSize: 14, color: textDim))),
-              ),
-              // Scaled down to sit with the 36px controls instead of the
-              // chunky 52x32 Material default.
-              MergeSemantics(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // 42x40 hit area around a 36x20 shadcn-style switch.
-                    SizedBox(
-                      width: 42,
-                      height: 40,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        excludeFromSemantics: true,
-                        onTap: recording
-                            ? null
-                            : () {
-                                setState(() => _drawMouse = !_drawMouse);
-                                _saveSettings();
-                              },
-                        child: Center(
-                          child: _FocusOutline(
-                            radius: 10,
-                            child: Semantics(
-                              label: t('field.mouse'),
-                              child: _Switch(
-                                value: _drawMouse,
-                                onChanged: recording
-                                    ? null
-                                    : (v) {
-                                        setState(() => _drawMouse = v);
-                                        _saveSettings();
-                                      },
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(t('mouse.capture')),
-                  ],
-                ),
-              ),
-            ],
+          _toggleRow(
+            label: t('field.mouse'),
+            caption: t('mouse.capture'),
+            value: _drawMouse,
+            recording: recording,
+            onChanged: (v) => setState(() => _drawMouse = v),
           ),
           if (!_screenMode) ...[
             const SizedBox(height: 4),
-            Row(
-              children: [
-                ExcludeSemantics(
-                  child: SizedBox(
-                      width: 120,
-                      child: Text(t('field.windowLock'),
-                          style: TextStyle(fontSize: 14, color: textDim))),
-                ),
-                MergeSemantics(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 42,
-                        height: 40,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          excludeFromSemantics: true,
-                          onTap: recording
-                              ? null
-                              : () {
-                                  setState(() => _lockWindow = !_lockWindow);
-                                  _saveSettings();
-                                },
-                          child: Center(
-                            child: _FocusOutline(
-                              radius: 10,
-                              child: Semantics(
-                                label: t('field.windowLock'),
-                                child: _Switch(
-                                  value: _lockWindow,
-                                  onChanged: recording
-                                      ? null
-                                      : (v) {
-                                          setState(() => _lockWindow = v);
-                                          _saveSettings();
-                                        },
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(t('windowLock.caption')
-                          ),
-                    ],
-                  ),
-                ),
-              ],
+            _toggleRow(
+              label: t('field.windowLock'),
+              caption: t('windowLock.caption'),
+              value: _lockWindow,
+              recording: recording,
+              onChanged: (v) => setState(() => _lockWindow = v),
             ),
           ],
         ]);
@@ -1669,55 +1561,12 @@ class _RecorderPageState extends State<RecorderPage> {
               _saveSettings();
             }),
             const SizedBox(height: 4),
-            Row(
-              children: [
-                ExcludeSemantics(
-                  child: SizedBox(
-                      width: 120,
-                      child: Text(t('field.muteOutput'),
-                          style: TextStyle(fontSize: 14, color: textDim))),
-                ),
-                MergeSemantics(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 42,
-                        height: 40,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          excludeFromSemantics: true,
-                          onTap: recording
-                              ? null
-                              : () {
-                                  setState(() => _muteOutput = !_muteOutput);
-                                  _saveSettings();
-                                },
-                          child: Center(
-                            child: _FocusOutline(
-                              radius: 10,
-                              child: Semantics(
-                                label: t('field.muteOutput'),
-                                child: _Switch(
-                                  value: _muteOutput,
-                                  onChanged: recording
-                                      ? null
-                                      : (v) {
-                                          setState(() => _muteOutput = v);
-                                          _saveSettings();
-                                        },
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(t('muteOutput.caption')),
-                    ],
-                  ),
-                ),
-              ],
+            _toggleRow(
+              label: t('field.muteOutput'),
+              caption: t('muteOutput.caption'),
+              value: _muteOutput,
+              recording: recording,
+              onChanged: (v) => setState(() => _muteOutput = v),
             ),
           ],
           const SizedBox(height: 4),
@@ -1883,7 +1732,6 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   Widget _segmentedQuality(bool recording) {
-    const options = _qualityOptions;
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -1893,7 +1741,7 @@ class _RecorderPageState extends State<RecorderPage> {
       ),
       child: Row(
         children: [
-          for (final q in options)
+          for (final q in _qualityOptions)
             Expanded(
               child: Semantics(
                 selected: _quality.$3 == q.$4,
@@ -1941,6 +1789,63 @@ class _RecorderPageState extends State<RecorderPage> {
       ),
     );
   }
+  /// Switch row: field name on the left, switch and caption on the right.
+  /// Every change is saved right away.
+  Widget _toggleRow({
+    required String label,
+    required String caption,
+    required bool value,
+    required bool recording,
+    required ValueChanged<bool> onChanged,
+  }) {
+    void change(bool v) {
+      onChanged(v);
+      _saveSettings();
+    }
+
+    return Row(
+      children: [
+        ExcludeSemantics(
+          child: SizedBox(
+              width: 120,
+              child: Text(label,
+                  style: TextStyle(fontSize: 14, color: textDim))),
+        ),
+        MergeSemantics(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 42x40 hit area around a 36x20 shadcn-style switch.
+              SizedBox(
+                width: 42,
+                height: 40,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  onTap: recording ? null : () => change(!value),
+                  child: Center(
+                    child: _FocusOutline(
+                      radius: 10,
+                      child: Semantics(
+                        label: label,
+                        child: _Switch(
+                          value: value,
+                          onChanged: recording ? null : change,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(caption),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _sliderRow(
     String label,
     double value,

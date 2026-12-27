@@ -413,23 +413,6 @@ pub fn show_in_folder(path: &str) -> std::result::Result<(), String> {
     }
 }
 
-/// Finds the vendor driver pack next to the app, without copying it.
-pub fn find_driver_pack() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.to_path_buf();
-    let direct = dir.join("VBCABLE_Setup_x64.exe");
-    if direct.exists() {
-        return Some(direct);
-    }
-    for name in ["VBCABLE_Driver_Pack", "driver", "VBCABLE_Driver_Pack46"] {
-        let candidate = dir.join(name).join("VBCABLE_Setup_x64.exe");
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 /// Keeps one recorded window maximized while it is recorded.
 ///
 /// Engage: save the placement, then maximize the window on the
@@ -1045,33 +1028,20 @@ fn persisted_to_mm(raw: &str) -> Option<String> {
     }
 }
 
-/// Stored persisted device values, keyed by PID, for diagnostics.
-#[cfg(windows)]
-pub fn persisted_output_device_debug(pid: u32) -> (Option<String>, Option<String>) {
-    let out = with_policy_factory(move |factory| {
-        let factory2 = factory;
-        let read = |role| {
-            let f = factory2;
-            let (hr, text) = policy_get(f, pid, role);
-            (hr, text)
-        };
-        let (_h1, t1) = read(1);
-        let (_h0, t0) = read(0);
-        Ok((t1, t0))
-    });
-    match out {
-        Ok((a, b)) => (persisted_to_mm(&a), persisted_to_mm(&b)),
-        Err(_) => (None, None),
-    }
-}
-
 /// The stored preferred output device of one process, if any.
 /// Returns an MMDevice endpoint id; `None` means "system default".
 pub fn persisted_output_device(pid: u32) -> Option<String> {
     #[cfg(windows)]
     {
-        let (m, _c) = persisted_output_device_debug(pid);
-        m
+        let out = with_policy_factory(move |factory| {
+            let (hr, text) = policy_get(factory, pid, 1);
+            if hr == 0 {
+                persisted_to_mm(&text)
+            } else {
+                None
+            }
+        });
+        out.ok().flatten()
     }
     #[cfg(not(windows))]
     {

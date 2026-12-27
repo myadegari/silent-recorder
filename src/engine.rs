@@ -370,14 +370,13 @@ impl Engine {
             })),
             "driver_status" => Ok(json!({"state": driver_state_json(&self.driver_job)})),
             "install_driver_manual" => {
-                let picked = req
+                let setup = req
                     .get("path")
                     .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .filter(|p| !p.trim().is_empty())
-                    .or_else(|| win::find_driver_pack().map(|p| p.to_string_lossy().into_owned()));
-                let setup = picked.ok_or_else(|| "NO_PACK".to_string())?;
-                win::install_driver_package(&setup)?;
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| "no setup file selected".to_string())?;
+                win::install_driver_package(setup)?;
                 Ok(json!({"started": true}))
             }
             "open_url" => {

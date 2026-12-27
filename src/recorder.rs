@@ -524,8 +524,6 @@ pub fn start(s: &Settings) -> Result<ActiveRecording, String> {
         // raw handle to the writer thread. PipeServer must not be dropped
         // twice, so forget it and let the File own the handle.
         let raw = pipe_server.handle().0 as usize;
-        let server_handle = pipe_server.handle();
-        let _ = server_handle;
         if pipe_server.wait_connected().is_err() {
             let _ = child.kill();
             return Err("ffmpeg did not connect to the video pipe".into());
