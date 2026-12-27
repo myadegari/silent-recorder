@@ -23,7 +23,6 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
-    use windows::core::*;
     use windows::Win32::Media::Audio::Endpoints::*;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::*;
