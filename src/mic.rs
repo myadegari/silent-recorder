@@ -138,22 +138,21 @@ mod imp {
         let mut out = std::io::BufWriter::new(pipe_file);
         let silence = vec![0u8; 48_000 * 8];
         while !stop.load(Ordering::Relaxed) {
-            let mut packet = 0u32;
-            capture
-                .GetNextPacketSize(&mut packet)
+            let packet = capture
+                .GetNextPacketSize()
                 .map_err(|e| format!("microphone read failed: {e}"))?;
             if packet == 0 {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
-            let mut data: *mut c_void = std::ptr::null_mut();
+            let mut data: *mut u8 = std::ptr::null_mut();
             let mut frames = 0u32;
-            let mut flags = 0u32;
+            let mut flags = AUDCLNT_BUFFERFLAGS::default();
             capture
                 .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
                 .map_err(|e| format!("microphone buffer failed: {e}"))?;
             let bytes = frames as usize * block;
-            let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data.is_null();
+            let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT).0 != 0 || data.is_null();
             let written = if silent {
                 let mut left = bytes;
                 let mut ok = Ok(());
@@ -167,7 +166,7 @@ mod imp {
                 }
                 ok
             } else {
-                out.write_all(std::slice::from_raw_parts(data as *const u8, bytes))
+                out.write_all(std::slice::from_raw_parts(data, bytes))
             };
             let _ = capture.ReleaseBuffer(frames);
             if written.is_err() || out.flush().is_err() {
